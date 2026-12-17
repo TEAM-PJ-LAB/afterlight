@@ -69,7 +69,7 @@ def check_population(r: Report, con, place: str, now_kst: datetime, event: bool,
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--area')
-    ap.add_argument('--people', type=int, help='시험 회차 퇴장 인원(기본: 제안값, 없으면 3000)')
+    ap.add_argument('--people', type=int, help='시험 회차 퇴장 인원(기본: 제안값, 없으면 5000 = S2)')
     args = ap.parse_args(argv)
     cfg = Settings()
     r = Report()
@@ -166,7 +166,7 @@ def main(argv=None) -> int:
             if k not in hub.areas:
                 continue
             reg = {x[0] for x in con.execute('SELECT id FROM stores WHERE area=? AND total_tables IS NOT NULL', (k,))}
-            people = args.people or hub.suggest_people(k).get('people') or 3000
+            people = args.people or hub.suggest_people(k).get('people') or 5000
             t = Hub(Settings(db_path=tmp, data_dir=cfg.data_dir, admin_token='trial', params_path=cfg.params_path))
             try:
                 w = t.start_wave(k, people=people)
@@ -178,10 +178,32 @@ def main(argv=None) -> int:
                    f' / 등록 가게 {len(reg)}곳 중 배정받은 곳 {len(on)}곳')
             if not reg:
                 r.warn(msg + ' (등록 가게가 없어 시민 추천이 비게 된다)')
+                continue
             elif w['reward_on'] and not on:
                 r.fail(msg + ' — 보상은 켜지는데 추천할 가게가 없다. 퇴장 인원을 줄이거나(--people), 등록 가게의 빈 테이블을 늘리거나, 가게를 더 등록')
             else:
                 r.ok(msg)
+            # S2: 심사위원 5명이 동시에 찍는 장면을 이탈 계산·배분 방식 네 가지로(복사본에서)
+            for lm, am in (('prd', 'prd'), ('prd', 'effective'), ('stochastic', 'prd'), ('stochastic', 'effective')):
+                t.reset_demo()
+                t.set_params({'loss_model': lm, 'alloc_mode': am, 'booth': 0})
+                try:
+                    w = t.start_wave(k, people=people)
+                except HubError as e:
+                    r.warn(f'    [{lm}/{am}] 회차 실패 — {e}')
+                    continue
+                offs = [t.offers(f'judge{n}', next(iter(t.areas[k].origins))) for n in range(5)]
+                firsts = [o['stores'][0]['store_id'] for o in offs if o['stores'] and o['reward_on']]
+                kp = t.kpis(k)
+                spw, rng_ = kp.get('sales_per_won'), kp.get('sales_per_won_range')
+                line = (f'    [{lm}/{am}] 5명 1순위 서로 다름 {len(set(firsts))}/5, 1원당 '
+                        + ('–' if spw is None else f'{spw:.2f}원') + (f' (가정 범위 {min(rng_):.2f}~{max(rng_):.2f}원)' if rng_ else ''))
+                if len(set(firsts)) < 5:
+                    r.fail(line + ' — S2 조건이 아님: python tools/demo_seed.py 기본값(900m, 10·7)으로 등록하고 퇴장 5,000명')
+                elif spw is None or spw < 2:
+                    r.warn(line + ' — 2원 미만. 퇴장 인원·시연 가게 거리를 docs/ENGINE.md 12장대로')
+                else:
+                    r.ok(line)
 
     print('[거리·영업 근거]')
     for k in keys:
