@@ -174,7 +174,7 @@ function draw(st) {
   $('areaName').innerHTML = `지역 <b>${esc(st.name)}</b>`;
   $('collect').innerHTML = (st.last_collect ? `마지막 수집 ${kst(st.last_collect)}` : '수집 기록 없음') + (st.time_ok ? '' : ' · <b class="warn">시계 확인 필요</b>');
   const nm = {wave: '회차 배분', tables: '테이블', offer: '추천', choose: '선택', visit: '방문', reset: '초기화', replay: '재생'};
-  $('log').innerHTML = st.log.slice(0, 12).map(e => `<div>${kst(e.ts)} · ${nm[e.type] || esc(e.type)} ${
+  $('log').innerHTML = st.log.slice(0, 30).map(e => `<div>${kst(e.ts)} · ${nm[e.type] || esc(e.type)} ${
     e.type === 'tables' ? esc(e.payload.name) + ' ' + e.payload.used + '/' + e.payload.total
     : e.type === 'visit' ? (e.payload.result === 'full' ? '자리 없어 돌려보냄' : '보상 ' + won(e.payload.reward))
     : e.type === 'choose' ? esc(names[e.payload.store_id] || '') : e.type === 'wave' ? `${e.payload.id}회차 ${e.payload.reward_on ? '켬' : '끔'}` : ''}</div>`).join('');
