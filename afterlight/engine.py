@@ -83,6 +83,24 @@ def _pois_logpmf_table(lam: np.ndarray, kmax: int) -> np.ndarray:
     return np.exp(-lam[:, None] + k[None, :] * np.log(lam)[:, None] - lg[None, :])
 
 
+def _binom_pmf_table(n: int, p: np.ndarray, kmax: int) -> np.ndarray:
+    """가게별 이항분포 P(X_j = k), X_j ~ Bin(n, p_j), k = 0..kmax. 한 팀씩 p_j로 고르는 1차 시도의 정확한 분포."""
+    k = np.arange(kmax + 1)
+    lgk = np.array([math.lgamma(x + 1) for x in k])
+    lgnk = np.array([math.lgamma(n - x + 1) if x <= n else 0.0 for x in k])
+    p = np.clip(np.asarray(p, dtype=float), 0.0, 1.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        lp = np.where(p > 0, np.log(np.where(p > 0, p, 1.0)), -np.inf)
+        lq = np.where(p < 1, np.log1p(-np.where(p < 1, p, 0.0)), -np.inf)
+        a = k[None, :] * lp[:, None]
+        b = (n - k)[None, :] * lq[:, None]
+        a = np.where(k[None, :] == 0, 0.0, a)              # 0 × log 0 = 0
+        b = np.where((n - k)[None, :] == 0, 0.0, b)
+        out = np.exp(math.lgamma(n + 1) - lgk[None, :] - lgnk[None, :] + a + b)
+    out[:, k > n] = 0.0
+    return np.nan_to_num(out, nan=0.0, posinf=0.0)
+
+
 def _e_min(pmf: np.ndarray, lam: np.ndarray, c: np.ndarray) -> np.ndarray:
     """E[min(X, c)] = Σ_{k<c} P(X > k)  (X ~ 포아송 λ, 가게마다 c가 다름)."""
     cdf = np.cumsum(pmf, axis=1)
@@ -110,7 +128,12 @@ def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray) -> f
     # 필요한 확률은 k < c_j(빈 테이블 수)까지뿐이다(그 위는 '다 참' 하나로 묶인다). 표를 c_max까지만 만든다:
     # 퇴장 인원이 커도(λ가 커도) 계산량이 늘지 않는다.
     kmax = max(cmax, 1)
-    pmf = _pois_logpmf_table(lam, kmax)
+    # 1차: D팀이 각자 p_j로 고른다 → 가게별 손님 수는 이항분포 Bin(D, p_j)(정확). 한 가게에 몰릴 때(p_j가 클 때)
+    # 포아송 근사는 이탈을 크게 잡았다(p=0.7: 8.47 vs 실제 8.00, 독립 검토). D가 정수가 아니면 포아송.
+    if abs(D - round(D)) < 1e-9 and D <= 2_000_000:
+        pmf = _binom_pmf_table(int(round(D)), pU, kmax)
+    else:
+        pmf = _pois_logpmf_table(lam, kmax)
     over = lam - _e_min(pmf, lam, est)
     EO = float(over.sum())
     mu = EO * pU

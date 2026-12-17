@@ -28,6 +28,9 @@
   .console button{padding:10px;background:#24305a;color:var(--ink);font-weight:700}
   .console button.go{background:var(--amber);color:var(--amber-ink)}
   .console label{color:var(--mute);font-size:13px}
+  .qr{position:absolute;right:16px;bottom:16px;z-index:500;background:#fff;color:#0b1020;padding:10px;border-radius:12px;text-align:center;font-size:15px;font-weight:700}
+  .qr img{width:150px;height:150px;display:block}
+  .diag{font-size:14px;color:var(--mute)} .diag b.bad{color:var(--red)}
   .legend{position:absolute;left:16px;bottom:16px;z-index:500;background:rgba(11,16,32,.85);padding:10px 14px;border-radius:12px;font-size:16px}
   .legend span{display:inline-block;width:12px;height:12px;border-radius:50%;margin:0 6px 0 12px;vertical-align:middle}
   #res{white-space:pre-wrap;color:var(--mute);margin-top:8px;max-height:200px;overflow:auto}
@@ -40,6 +43,7 @@
   <span>출처: 서울시 실시간 도시데이터 · 일반음식점 인허가</span><span id="collect"></span><span id="clock" style="margin-left:auto"></span></div>
 <div class="grid">
   <div style="position:relative"><div id="map"></div>
+    <div class="qr" id="qr" style="display:none"></div>
     <div class="legend">빈 테이블<span style="background:#4ade80"></span>30% 이상<span style="background:#ffb547"></span>30% 미만<span style="background:#f87171"></span>없음<span style="background:#7aa2ff"></span>배정<span style="background:#5b6690"></span>추정</div>
   </div>
   <div class="side">
@@ -51,9 +55,12 @@
     <div class="log" id="log"></div>
     <div class="console" id="console" style="display:none">
       <b>운영자 콘솔</b>
+      <div class="diag" id="diag"></div>
+      <div class="r"><button onclick="preset('s2')">S2 시연 설정</button><button onclick="preset('booth')">투표 부스 설정</button></div>
+      <div class="r"><button onclick="preset('s1')">S1 실측 설정</button><button onclick="syncClock()">허브 시계를 이 기기 시각으로</button></div>
       <div class="r"><input id="people" inputmode="numeric" placeholder="퇴장 인원(비우면 제안값)"><select id="origin"></select></div>
       <div class="r"><button class="go" onclick="startWave()">회차 종료 → 배분</button><button onclick="suggest()">제안값 넣기</button></div>
-      <div class="r"><select id="area" onchange="location.search='?area='+this.value+'&k='+encodeURIComponent(K)"></select><button onclick="links()">출구 QR 주소</button></div>
+      <div class="r"><select id="area" onchange="location.search='?area='+this.value"></select><button onclick="links()">출구 QR 주소</button></div>
       <div class="r r3" id="params"></div>
       <div class="r"><button onclick="saveParams()">파라미터 저장</button><button onclick="resetParams()">기본값으로</button></div>
       <div class="r"><input id="rstart" placeholder="재생 시작 2026-12-18 22:30"><input id="rspeed" placeholder="배속 1"></div>
@@ -67,7 +74,11 @@
 <script src="/static/vendor/leaflet/leaflet.js"></script>
 <script>
 const P = new URLSearchParams(location.search);
-const AREA = P.get('area') || 'ddp', K = P.get('k') || '';
+const AREA = P.get('area') || 'ddp';
+// 관리 토큰: 주소창(?k=)으로 받으면 이 탭에만 저장하고 주소창에서 지운다(화면 공유·사진에 토큰이 남지 않게)
+let K = '';
+try { K = P.get('k') || sessionStorage.getItem('al_k') || ''; if (P.get('k')) sessionStorage.setItem('al_k', K); } catch (e) { K = P.get('k') || ''; }
+if (P.get('k')) { P.delete('k'); history.replaceState(null, '', location.pathname + (P.toString() ? '?' + P : '')); }
 const $ = id => document.getElementById(id);
 const pct = v => v == null ? '–' : (v * 100).toFixed(1) + '%';
 const won = n => n == null ? '–' : Math.round(n).toLocaleString('ko-KR') + '원';
@@ -114,6 +125,8 @@ async function init() {
     loadParams();
   }
   refresh(); listen(); setInterval(refresh, 10000);
+  showQR(); setInterval(showQR, 60000);
+  if (K) { diag(); setInterval(diag, 30000); }
   setInterval(() => $('clock').textContent = kst(Date.now() / 1000), 1000);
 }
 
@@ -203,11 +216,46 @@ function listen() {
 
 // ---------- 운영자 콘솔 ----------
 const out = t => $('res').textContent = typeof t === 'string' ? t : JSON.stringify(t, null, 1);
+
+// ---------- 시민 QR(공개 주소는 켤 때마다 바뀔 수 있어 허브가 지금 주소로 그린다) ----------
+async function showQR() {
+  try {
+    const q = await api(`/api/board/qr?area=${AREA}`);
+    const o = q.origins[0];
+    $('qr').innerHTML = `<img src="/api/qr.svg?d=${encodeURIComponent(o.url)}" alt="QR">찍어서 써 보기${q.kind === 'lan' ? '<br><span style="font-size:12px">같은 와이파이에서만</span>' : ''}`;
+    $('qr').style.display = 'block';
+  } catch (e) { $('qr').style.display = 'none'; }
+}
+// ---------- 허브 자가 진단: 시계·디스크·공개 주소 ----------
+async function diag() {
+  try {
+    const h = await api('/api/health');
+    const skew = h.time - Date.now() / 1000;
+    const parts = [];
+    parts.push(Math.abs(skew) > 30 ? `<b class="bad">허브 시계가 ${Math.round(skew / 60)}분 어긋남 → '허브 시계를 이 기기 시각으로'</b>` : '시계 정상');
+    parts.push(h.disk_ms > 20 ? `<b class="bad">디스크 쓰기 ${h.disk_ms}ms(느림, 동시 접속 때 줄이 섬 → USB SSD)</b>` : `디스크 ${h.disk_ms}ms`);
+    if (h.clock_offset) parts.push(`시계 보정 ${Math.round(h.clock_offset)}초`);
+    $('diag').innerHTML = parts.join(' · ');
+  } catch (e) { $('diag').textContent = '진단 실패: ' + e.message; }
+}
+async function syncClock() {
+  try { const r = await api('/api/admin/clock', {method: 'POST', body: JSON.stringify({now: Date.now() / 1000})}); out(`허브 시계를 맞췄어요: ${r.kst}`); diag(); }
+  catch (e) { out(e.message); }
+}
+async function preset(name) {
+  try {
+    const r = await api('/api/admin/preset', {method: 'POST', body: JSON.stringify({name, area: AREA})});
+    $('origin').value = r.origin; if (r.people) $('people').value = r.people; else $('people').value = '';
+    loadParams();
+    out({s2: 'S2 시연: 출구 하나, 퇴장 5,000명, 부스 끔', booth: '투표 부스: 출구 하나, 퇴장 5,000명, 부스 켬', s1: 'S1 실측: 가상 참여 20%, 퇴장 인원은 제안값'}[name] + ' 으로 맞췄어요. "회차 종료 → 배분"을 누르세요');
+  } catch (e) { out(e.message); }
+}
 async function startWave() {
   const v = $('people').value.trim();
   try {
     const w = await api('/api/admin/waves', {method: 'POST', body: JSON.stringify({area: AREA, origin: $('origin').value, people: v === '' ? null : v})});
-    out(`${w.id}회차: ${w.reward_on ? '보상 켬' : '보상 끔'} · 예측 이탈 ${w.loss_none.toFixed(1)}팀 → ${w.loss_with.toFixed(1)}팀 · 배정 ${new Set(w.alloc.map(x => x.store_id)).size}곳`);
+    out(`${w.id}회차: ${w.reward_on ? '보상 켬' : '보상 끔'} · 예측 이탈 ${w.loss_none.toFixed(1)}팀 → ${w.loss_with.toFixed(1)}팀 · 배정 ${new Set(w.alloc.map(x => x.store_id)).size}곳`
+        + ((w.extra && w.extra.warnings) ? '\n주의: ' + w.extra.warnings.join(' / ') : ''));
     refresh();
   } catch (e) { out(e.message); }
 }

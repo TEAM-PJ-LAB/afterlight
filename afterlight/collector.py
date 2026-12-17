@@ -279,8 +279,19 @@ def event_places(cfg: Settings | None = None) -> list[str]:
     return out
 
 
+def hub_time(cfg: Settings) -> float:
+    """허브와 같은 시계: 운영자가 맞춘 보정(data/clock_offset.json)을 더한다(NTP가 맞으면 보정 없음)."""
+    if os.path.exists('/run/systemd/timesync/synchronized'):
+        return time.time()
+    try:
+        return time.time() + float(json.load(open(os.path.join(os.path.dirname(os.path.abspath(cfg.params_path)),
+                                                               'clock_offset.json'), encoding='utf-8'))['offset'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return time.time()
+
+
 def collect_once(cfg: Settings, con, only: list[str] | None = None) -> dict:
-    now = time.time()
+    now = hub_time(cfg)
     stamp = datetime.fromtimestamp(now, KST)
     folder = os.path.join(cfg.rec_dir, stamp.strftime('%Y%m%d'))
     os.makedirs(folder, exist_ok=True)

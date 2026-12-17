@@ -72,7 +72,7 @@ class Settings:
     def __post_init__(self):
         for f in fields(self):
             v = os.environ.get('AFTERLIGHT_' + f.name.upper())
-            if v is not None:
+            if v is not None and v.strip() != '':           # 빈 값(/etc/afterlight.env의 'X=')은 기본값을 쓴다
                 cur = getattr(self, f.name)
                 if isinstance(cur, bool):                # bool('False')는 True라서 따로 읽는다
                     setattr(self, f.name, v.strip().lower() in ('1', 'true', 'yes', 'on', '예'))

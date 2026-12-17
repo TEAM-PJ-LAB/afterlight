@@ -109,7 +109,9 @@ class Area:
 
 class Hub:
     def __init__(self, cfg: Settings, clock=time.time):
-        self.cfg, self.now = cfg, clock
+        self.cfg, self._raw_clock = cfg, clock
+        self.clock_offset = self._load_clock_offset()
+        self.now = lambda: self._raw_clock() + self.clock_offset
         self.defaults = {k: getattr(cfg, k) for k in (*PARAMS, 'reward_mode', 'loss_model', 'alloc_mode')}
         self._load_params()
         self.min_clock = datetime.strptime(cfg.min_clock, '%Y-%m-%d %H:%M').replace(tzinfo=KST).timestamp()
@@ -257,6 +259,53 @@ class Hub:
             self.emit('params', None, out['values'])
             return out
 
+    # ---------- 시계(파이 4는 시계 배터리가 없다) ----------
+    def _offset_path(self) -> str:
+        # 콘솔에서 바꾼 파라미터와 같은 곳(파이에서는 data/). 테스트·시험 회차는 임시 폴더라 실제 파일을 건드리지 않는다
+        return os.path.join(os.path.dirname(os.path.abspath(self.cfg.params_path)), 'clock_offset.json')
+
+    def _ntp_synced(self) -> bool:
+        return os.path.exists('/run/systemd/timesync/synchronized')
+
+    def _load_clock_offset(self) -> float:
+        """운영자가 맞춘 시계 보정값. 시스템 시계가 NTP로 맞춰졌으면 보정을 버린다(이중 보정 방지)."""
+        if self._ntp_synced():
+            return 0.0
+        try:
+            return float(json.load(open(self._offset_path(), encoding='utf-8'))['offset'])
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0.0
+
+    def set_clock(self, epoch: float) -> dict:
+        """운영자 폰·노트북의 지금 시각(epoch 초)으로 허브 시계를 맞춘다. 인터넷이 없어 NTP가 안 될 때만 쓴다."""
+        try:
+            epoch = float(epoch)
+        except (TypeError, ValueError):
+            raise HubError(422, 'bad_time', '시각(epoch 초)이 숫자가 아님') from None
+        if not math.isfinite(epoch) or epoch < self.min_clock:
+            raise HubError(422, 'bad_time', '맞추려는 시각이 너무 이르다')
+        off = epoch - self._raw_clock()
+        self.clock_offset = 0.0 if abs(off) < 2 else off
+        tmp = self._offset_path() + '.tmp'
+        json.dump({'offset': self.clock_offset, 'set_at': epoch}, open(tmp, 'w', encoding='utf-8'))
+        os.replace(tmp, self._offset_path())
+        self.emit('clock', None, {'offset': self.clock_offset})
+        return {'offset': self.clock_offset, 'kst': _kst(self.now()).isoformat(timespec='seconds')}
+
+    def disk_ms(self) -> float:
+        """디스크 확정 쓰기 1번에 걸리는 시간(ms, 3번 평균, 60초 기억). SD 카드가 느리면 동시 접속 때 줄이 선다."""
+        c = getattr(self, '_disk_cache', None)
+        if c and time.monotonic() - c[0] < 60:
+            return c[1]
+        self.con.execute('CREATE TABLE IF NOT EXISTS diag(k TEXT PRIMARY KEY, v REAL)')
+        t = time.perf_counter()
+        for _ in range(3):
+            with self.tx():
+                self.con.execute("INSERT OR REPLACE INTO diag VALUES('disk', ?)", (time.time(),))
+        ms = (time.perf_counter() - t) / 3 * 1000
+        self._disk_cache = (time.monotonic(), ms)
+        return ms
+
     def time_ok(self) -> bool:
         return self.now() >= self.min_clock
 
@@ -365,11 +414,15 @@ class Hub:
         return st
 
     # ---------- 단말 ----------
-    def bind_device(self, device_id: str, store_id: str) -> dict:
+    def bind_device(self, device_id: str, store_id: str, token: str | None = None) -> dict:
+        """단말을 가게에 묶는다. token을 주면 그 값을 쓴다: 펌웨어 config.h의 DEVICE_TOKEN과 같게 두면
+        다시 묶어도 펌웨어를 다시 올릴 필요가 없다. 없으면 새로 뽑는다."""
+        if token is not None and not re.fullmatch(r'[A-Za-z0-9_\-]{12,64}', token):
+            raise HubError(422, 'bad_token', '단말 토큰은 영문·숫자·_·- 12~64자')
         with self.lock:
             if not self.con.execute('SELECT 1 FROM stores WHERE id=?', (store_id,)).fetchone():
                 raise HubError(404, 'unknown_store', '모르는 가게')
-            token = secrets.token_urlsafe(16)
+            token = token or secrets.token_urlsafe(16)
             with self.tx():
                 self.con.execute('INSERT INTO devices(id, token_hash, store_id) VALUES(?,?,?) '
                                  'ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, '
@@ -473,6 +526,29 @@ class Hub:
         return s
 
     # ---------- 회차 ----------
+    PRESETS = {
+        # S2 심사위원 시연: docs/ENGINE.md 12장. 출구 하나(첫 출발 지점), 퇴장 5,000명
+        's2': ({'booth': 0, 'virtual_part': 0, 'reward_mode': 'auto', 'loss_model': 'prd', 'alloc_mode': 'prd'},
+               {'origin': 'first', 'people': 5000}),
+        # 현장 투표 부스: S2와 같고 체험 부스만 켬
+        'booth': ({'booth': 1, 'virtual_part': 0, 'reward_mode': 'auto', 'loss_model': 'prd', 'alloc_mode': 'prd'},
+                  {'origin': 'first', 'people': 5000}),
+        # S1 DDP 실측 기록: 가상 참여 20%, 퇴장 인원은 제안값
+        's1': ({'booth': 0, 'virtual_part': 0.2, 'reward_mode': 'auto', 'loss_model': 'prd', 'alloc_mode': 'prd'},
+               {'origin': 'first', 'people': None}),
+    }
+
+    def apply_preset(self, name: str, area_key: str) -> dict:
+        """시연 상황에 맞는 설정을 한 번에(파라미터 여러 개를 손으로 맞추다 틀리는 일을 막는다)."""
+        if name not in self.PRESETS:
+            raise HubError(422, 'bad_preset', f'모르는 시연 설정: {name} ({", ".join(self.PRESETS)})')
+        a = self.area(area_key)
+        prm, wave = self.PRESETS[name]
+        out = self.set_params(prm)
+        return {'preset': name, 'params': out['values'],
+                'origin': next(iter(a.origins)) if wave['origin'] == 'first' else wave['origin'],
+                'people': wave['people']}
+
     def current_wave(self, area_key: str):
         return self.con.execute('SELECT * FROM waves WHERE area=? AND closed_at IS NULL ORDER BY id DESC LIMIT 1',
                                 (area_key,)).fetchone()
@@ -556,6 +632,9 @@ class Hub:
                      'walk': {o: self.walk_src.get((area_key, o), 'straight') for o in a.origins}}
             if origin == '*':
                 extra['split'] = {o: int(n) for o, n in zip(oids, dem)}
+            if origin == '*' and int(part.sum()) < 10 * len(a.origins):
+                extra['warnings'] = [f'참여 가게 {int(part.sum())}곳으로 출구 {len(a.origins)}곳을 나누면 배정이 이탈을 늘릴 수 있다. '
+                                     '시연은 출구 하나로 연다']
             extra['alloc_mode'] = self.cfg.alloc_mode
             extra['loss_model'] = self.cfg.loss_model
             if improve:
@@ -969,6 +1048,7 @@ class Hub:
     def health(self) -> dict:
         last = self.con.execute('SELECT MAX(ts) FROM population').fetchone()[0]
         return {'ok': True, 'time': self.now(), 'kst': _kst(self.now()).isoformat(timespec='seconds'),
-                'time_ok': self.time_ok(), 'time_synced': os.path.exists('/run/systemd/timesync/synchronized'),
+                'time_ok': self.time_ok(), 'time_synced': self._ntp_synced(), 'clock_offset': self.clock_offset,
+                'disk_ms': round(self.disk_ms(), 1),
                 'last_collect': last, 'areas': {k: len(a.ids) for k, a in self.areas.items()},
                 'replay': self.replay_info()}

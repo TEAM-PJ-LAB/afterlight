@@ -98,12 +98,17 @@ function render(o) {
   app.innerHTML = `<h1>자리가 풀렸어요</h1><p class="sub">정해진 시간 안에 방문 확인이 없었어요.</p><button class="btn" onclick="load()">새 추천 받기</button>`;
 }
 
+let retryWait = 2000, retryTimer = null;
 async function load() {
-  try { render(await api(`/api/offers?origin=${encodeURIComponent(O)}`)); }
+  clearTimeout(retryTimer);
+  try { render(await api(`/api/offers?origin=${encodeURIComponent(O)}`)); retryWait = 2000; }
   catch (e) {
-    app.innerHTML = `<h1>${e.status === 429 ? '요청이 많아요' : '잠시 문제가 생겼어요'}</h1><p class="sub">${esc(e.message)}</p>
-      <button class="btn" onclick="load()">다시 시도</button>`;
-    if (!e.status) setTimeout(load, 5000);
+    // 네트워크 끊김·요청 몰림(429)·서버 오류(5xx)는 저절로 다시 시도한다(2초 → 4초 → … 15초). 4xx(잘못된 주소 등)는 멈춘다
+    const auto = !e.status || e.status === 429 || e.status >= 500;
+    app.innerHTML = `<h1>${e.status === 429 ? '사람이 몰리고 있어요' : '잠시 문제가 생겼어요'}</h1>
+      <p class="sub">${auto ? `${Math.round(retryWait / 1000)}초 뒤 저절로 다시 시도해요` : esc(e.message)}</p>
+      <button class="btn" onclick="retryWait = 2000; load()">지금 다시 시도</button>`;
+    if (auto) { retryTimer = setTimeout(load, retryWait); retryWait = Math.min(retryWait * 2, 15000); }
   }
 }
 async function choose(id) {

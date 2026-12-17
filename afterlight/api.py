@@ -74,8 +74,13 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     async def _limit(req: Request, call_next):
         p = req.url.path
         if p.startswith('/api/offers') or p == '/api/session':
-            ip = req.headers.get('cf-connecting-ip') or req.headers.get('x-forwarded-for', '').split(',')[0].strip() \
-                or (req.client.host if req.client else '?')
+            peer = req.client.host if req.client else '?'
+            # 손님 IP 헤더는 같은 기기의 터널(cloudflared → 127.0.0.1)이 붙인 것만 믿는다. 같은 망의 다른 기기가
+            # 헤더를 위조해 요청 한도를 피하지 못하게.
+            if peer in ('127.0.0.1', '::1', 'localhost', 'testclient'):
+                ip = req.headers.get('cf-connecting-ip') or req.headers.get('x-forwarded-for', '').split(',')[0].strip() or peer
+            else:
+                ip = peer
             q, now = hits[ip], time.monotonic()
             while q and now - q[0] > 10:
                 q.popleft()
@@ -201,7 +206,8 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
         dev, sid = str(body.get('device_id', '')).strip(), str(body.get('store_id', '')).strip()
         if not dev or len(dev) > 40:
             raise HubError(422, 'bad_device_id', '단말 id는 1~40자')
-        return hub.bind_device(dev, sid)
+        tok = body.get('token')
+        return hub.bind_device(dev, sid, str(tok).strip() if tok else None)
 
     @app.get('/api/admin/suggest', dependencies=[Depends(admin)])
     def admin_suggest(area: str):
@@ -210,6 +216,14 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     @app.post('/api/admin/waves', dependencies=[Depends(admin)])
     def admin_wave(body: dict = Body(...)):
         return hub.start_wave(str(body.get('area', '')), body.get('origin'), _int(body.get('people')))
+
+    @app.post('/api/admin/clock', dependencies=[Depends(admin)])
+    def admin_clock(body: dict = Body(...)):
+        return hub.set_clock(body.get('now'))
+
+    @app.post('/api/admin/preset', dependencies=[Depends(admin)])
+    def admin_preset(body: dict = Body(...)):
+        return hub.apply_preset(str(body.get('name', '')), str(body.get('area', '')))
 
     @app.get('/api/admin/params', dependencies=[Depends(admin)])
     def admin_params():
@@ -243,6 +257,16 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
         return [{'origin': o, 'area': k, 'url': f'{base}/c?o={o}'} for k, a in hub.areas.items() for o in a.origins]
 
     # ---------- 상황판 ----------
+    @app.get('/api/board/qr')
+    def board_qr(area: str, req: Request):
+        """상황판 구석에 띄울 시민용 QR 주소(토큰 없음). 공개 주소가 있으면 그것, 없으면 같은 와이파이의 허브 주소.
+        임시 터널 주소는 켤 때마다 바뀌므로 인쇄한 QR 대신 이 화면을 찍게 한다."""
+        a = hub.area(area)
+        base, kind = _citizen_base(cfg, req)
+        return {'base': base, 'kind': kind, 'origins': [{'id': o, 'name': v['name'], 'url': f'{base}/c?o={o}'}
+                                                         for o, v in a.origins.items()]}
+
+
     @app.get('/api/board/stores')
     def board_stores(area: str):
         return hub.board_stores(area)
@@ -329,6 +353,31 @@ def _quick_tunnel_url(cfg: Settings) -> str:
         pass
     _tunnel.update(t=time.monotonic(), url=url)
     return url
+
+
+def _lan_ip() -> str:
+    """이 기기의 같은 망 주소(패킷은 보내지 않는다)."""
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('10.255.255.255', 1))
+            return s.getsockname()[0]
+    except OSError:
+        return ''
+
+
+def _citizen_base(cfg: Settings, req: Request) -> tuple[str, str]:
+    if cfg.public_url:
+        return cfg.public_url.rstrip('/'), 'fixed'
+    t = _quick_tunnel_url(cfg)
+    if t:
+        return t, 'tunnel'
+    host = req.url.hostname or ''
+    if host in ('localhost', '127.0.0.1', '::1', 'testserver'):
+        ip = _lan_ip()
+        if ip:
+            return f'http://{ip}:{req.url.port or 8000}', 'lan'
+    return str(req.base_url).rstrip('/'), 'lan'
 
 
 def _base(cfg: Settings, req: Request) -> str:

@@ -41,6 +41,7 @@ def main():
     ap.add_argument('--used', type=int, default=7); ap.add_argument('--hours', default='00:00-23:59')
     ap.add_argument('--gap', type=float, default=30, help='시연 가게끼리 최소 거리(m). 같은 건물만 뽑히지 않게')
     ap.add_argument('--device', default='', help='이 id의 ESP32 단말을 첫 가게에 묶는다')
+    ap.add_argument('--device-token', default='', help='펌웨어 config.h의 DEVICE_TOKEN과 같은 값(12~64자). 주면 다시 묶어도 토큰이 그대로')
     a = ap.parse_args()
     stores = call(a.base, a.token, 'GET', f'/api/board/stores?area={a.area}')['stores']
     pick = spread_pick(stores, a.dist, a.n, a.gap)
@@ -50,11 +51,15 @@ def main():
                  {'total': a.total, 'used': a.used, 'open_from': f, 'open_to': t})
         print(f"{s['name']}\t{s['dist']}m\t{r['owner_url']}")
     if a.device:
-        r = call(a.base, a.token, 'POST', '/api/admin/devices', {'device_id': a.device, 'store_id': pick[0]['id']})
+        body = {'device_id': a.device, 'store_id': pick[0]['id']}
+        if a.device_token:
+            body['token'] = a.device_token
+        r = call(a.base, a.token, 'POST', '/api/admin/devices', body)
         print(f"단말 {a.device} → {pick[0]['name']}  토큰: {r['token']}")
-        print('!! 단말 토큰이 새로 발급됐다. 예전 토큰은 이제 거절된다(401 → 단말이 누름을 버림).')
-        print('!! firmware/esp32_terminal/config.h의 DEVICE_TOKEN을 위 토큰으로 바꾸고 펌웨어를 다시 올릴 것.')
-        print('!! 이미 올린 단말을 그대로 쓰려면 다음부터 --device 없이 실행(시연 초기화는 토큰을 바꾸지 않는다).')
+        if not a.device_token:
+            print('!! 단말 토큰이 새로 발급됐다. 예전 토큰은 이제 거절된다(단말 LED가 빠르게 계속 깜빡임).')
+            print('!! config.h의 DEVICE_TOKEN을 위 토큰으로 바꾸고 펌웨어를 다시 올리거나,')
+            print('!! 다음부터는 --device-token <config.h의 값> 으로 실행해 토큰을 고정할 것.')
 
 
 if __name__ == '__main__':
