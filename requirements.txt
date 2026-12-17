@@ -1,0 +1,11 @@
+# 허브 실행
+fastapi>=0.110
+uvicorn>=0.29
+numpy>=1.26
+segno>=1.6
+# 부하 테스트(T6)와 자동 테스트
+httpx>=0.27
+pytest>=8.0
+# 가게 목록 만들기(tools/prep_stores.py)와 sim2.py 대조(T1)
+pandas>=2.1
+pyproj>=3.6

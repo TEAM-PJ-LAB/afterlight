@@ -7,3 +7,5 @@ data/rec/
 data/raw/*.csv
 !data/raw/.keep
 .venv/
+data/params.json
+firmware/esp32_terminal/config.h

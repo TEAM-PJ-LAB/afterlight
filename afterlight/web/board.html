@@ -1,1 +1,253 @@
-<!doctype html><title>x</title>
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AFTERLIGHT · 상황판</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<style>
+  body{overflow:hidden}
+  .top{height:44px;display:flex;align-items:center;gap:22px;padding:0 20px;border-bottom:1px solid var(--line);font-size:17px;color:var(--mute)}
+  .top b{color:var(--ink)} .top .live{color:var(--green)} .top .rep{color:var(--amber)} .top .warn{color:var(--red)}
+  .grid{display:grid;grid-template-columns:1fr 600px;height:calc(100vh - 45px)}
+  #map{height:100%;background:#0e1427}
+  .side{padding:16px 22px;overflow:auto;border-left:1px solid var(--line)}
+  .wave{font-size:28px;font-weight:900;margin:2px 0}
+  .pill{display:inline-block;padding:3px 12px;border-radius:99px;font-weight:800;font-size:18px;vertical-align:middle}
+  .on{background:var(--amber);color:var(--amber-ink)} .off{background:#1f3a2a;color:var(--green)}
+  #graph{width:100%;height:120px;display:block;margin:8px 0}
+  .kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+  .kpi .l{color:var(--mute);font-size:17px} .kpi .v{font-size:40px;font-weight:900;font-variant-numeric:tabular-nums}
+  .kpi .s{color:var(--mute);font-size:15px}
+  .log{font-size:16px;color:var(--mute)} .log div{padding:3px 0;border-bottom:1px solid var(--line)}
+  .console{background:#101830;border:1px dashed var(--line);border-radius:var(--radius);padding:12px;margin-top:12px;font-size:15px}
+  .console input,.console select{background:#0b1020;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;width:100%;box-sizing:border-box}
+  .r{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px} .r3{grid-template-columns:1fr 1fr 1fr}
+  .console button{padding:10px;background:#24305a;color:var(--ink);font-weight:700}
+  .console button.go{background:var(--amber);color:var(--amber-ink)}
+  .console label{color:var(--mute);font-size:13px}
+  .legend{position:absolute;left:16px;bottom:16px;z-index:500;background:rgba(11,16,32,.85);padding:10px 14px;border-radius:12px;font-size:16px}
+  .legend span{display:inline-block;width:12px;height:12px;border-radius:50%;margin:0 6px 0 12px;vertical-align:middle}
+  #res{white-space:pre-wrap;color:var(--mute);margin-top:8px;max-height:200px;overflow:auto}
+  #res a{color:var(--amber)}
+</style>
+</head>
+<body>
+<div class="banner" id="net">서버 연결이 끊겼어요. 다시 연결하는 중…</div>
+<div class="top"><div class="brand"><i></i>AFTERLIGHT 상황판</div><span id="mode"></span><span id="areaName"></span>
+  <span>출처: 서울시 실시간 도시데이터 · 일반음식점 인허가</span><span id="collect"></span><span id="clock" style="margin-left:auto"></span></div>
+<div class="grid">
+  <div style="position:relative"><div id="map"></div>
+    <div class="legend">빈 테이블<span style="background:#4ade80"></span>30% 이상<span style="background:#ffb547"></span>30% 미만<span style="background:#f87171"></span>없음<span style="background:#7aa2ff"></span>배정<span style="background:#5b6690"></span>추정</div>
+  </div>
+  <div class="side">
+    <div class="wave" id="wave">대기 중</div>
+    <div class="muted" id="wavesub"></div>
+    <svg id="graph" viewBox="0 0 560 120" preserveAspectRatio="none"></svg>
+    <div class="muted" id="pop"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="log" id="log"></div>
+    <div class="console" id="console" style="display:none">
+      <b>운영자 콘솔</b>
+      <div class="r"><input id="people" inputmode="numeric" placeholder="퇴장 인원(비우면 제안값)"><select id="origin"></select></div>
+      <div class="r"><button class="go" onclick="startWave()">회차 종료 → 배분</button><button onclick="suggest()">제안값 넣기</button></div>
+      <div class="r"><select id="area" onchange="location.search='?area='+this.value+'&k='+encodeURIComponent(K)"></select><button onclick="links()">출구 QR 주소</button></div>
+      <div class="r r3" id="params"></div>
+      <div class="r"><button onclick="saveParams()">파라미터 저장</button><button onclick="resetParams()">기본값으로</button></div>
+      <div class="r"><input id="rstart" placeholder="재생 시작 2026-12-18 22:30"><input id="rspeed" placeholder="배속 1"></div>
+      <div class="r"><button onclick="replay()">녹화 재생</button><button onclick="replayStop()">실시간으로</button></div>
+      <div class="r"><input id="q" placeholder="가게 이름 검색"><button onclick="search()">찾기 / 등록 가게</button></div>
+      <div class="r"><span></span><button onclick="resetDemo(this)">시연 초기화</button></div>
+      <div id="res"></div>
+    </div>
+  </div>
+</div>
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script>
+const P = new URLSearchParams(location.search);
+const AREA = P.get('area') || 'ddp', K = P.get('k') || '';
+const $ = id => document.getElementById(id);
+const pct = v => v == null ? '–' : (v * 100).toFixed(1) + '%';
+const won = n => n == null ? '–' : Math.round(n).toLocaleString('ko-KR') + '원';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const kst = ts => new Date(ts * 1000).toLocaleTimeString('en-GB', {timeZone: 'Asia/Seoul', hour12: false});
+const PNAME = {max_fill: '배정 상한 φ', k: '보상 원/m', d0: '보상 시작 m', cap: '보상 상한 원', thr: '혼잡 기준', alpha: '식사 전환 α',
+               group: '평균 일행 g', comply: '수락률', virtual_part: '가상 참여율', reward_mode: '보상 모드'};
+let map, dots = {}, names = {}, origins = {}, moveLayer, base = null, tileErr = 0, pending = null;
+
+async function api(path, opt = {}) {
+  const h = {'Content-Type': 'application/json'}; if (K) h['X-Admin-Token'] = K;
+  const r = await fetch(path, {...opt, headers: h});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.message || r.status);
+  return j;
+}
+
+async function init() {
+  const s = await api(`/api/board/stores?area=${AREA}`);
+  const c = s.origins[0].lonlat;
+  map = L.map('map', {preferCanvas: true, zoomControl: false}).setView([c[1], c[0]], 15);
+  base = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap contributors'});
+  base.on('tileerror', () => { if (++tileErr > 6 && base) { map.removeLayer(base); base = null; } });  // 오프라인: 바탕 지도 없이
+  base.addTo(map);
+  for (const st of s.stores) {
+    names[st.id] = st.name;
+    dots[st.id] = L.circleMarker([st.lat, st.lon], {radius: 2.5, weight: 0, fillOpacity: .7, fillColor: '#3b4670'})
+      .bindTooltip(esc(st.name)).addTo(map);
+  }
+  for (const o of s.origins) {
+    origins[o.id] = [o.lonlat[1], o.lonlat[0]];
+    L.circle(origins[o.id], {radius: s.far_m / s.walk, color: '#ffb547', weight: 1, dashArray: '6 6', fill: false}).addTo(map);
+    L.circleMarker(origins[o.id], {radius: 11, color: '#fff', weight: 3, fillColor: '#ffb547', fillOpacity: 1})
+      .bindTooltip(esc(o.name), {permanent: true, direction: 'top'}).addTo(map);
+  }
+  moveLayer = L.layerGroup().addTo(map);
+  if (K) {
+    $('console').style.display = 'block';
+    $('origin').innerHTML = s.origins.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('');
+    const h = await api('/api/health');
+    $('area').innerHTML = Object.keys(h.areas).map(a => `<option value="${a}" ${a === AREA ? 'selected' : ''}>${a}</option>`).join('');
+    loadParams();
+  }
+  refresh(); listen(); setInterval(refresh, 10000);
+  setInterval(() => $('clock').textContent = kst(Date.now() / 1000), 1000);
+}
+
+function color(v) {
+  if (v.planned) return '#7aa2ff';
+  if (!v.fresh) return '#5b6690';
+  const r = v.size ? v.free / v.size : 0;
+  return v.free <= 0 ? '#f87171' : r < 0.3 ? '#ffb547' : '#4ade80';
+}
+
+function graph(se) {
+  const pts = [...se.obs, ...se.fcst];
+  if (!pts.length) { $('graph').innerHTML = '<text x="8" y="60" fill="#9aa6c8" font-size="16">실시간 인구 기록 없음</text>'; return; }
+  const T = p => Date.parse(p.t.replace(' ', 'T') + ':00+09:00');
+  const ts = pts.map(T), vs = pts.map(p => p.v);
+  const t0 = Math.min(...ts), t1 = Math.max(...ts), v1 = Math.max(...vs) * 1.1 || 1;
+  const X = t => 10 + 540 * (t - t0) / Math.max(1, t1 - t0), Y = v => 110 - 90 * v / v1;
+  const line = arr => arr.map(p => `${X(T(p)).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ');
+  const last = se.obs[se.obs.length - 1];
+  const f = last ? [last, ...se.fcst] : se.fcst;
+  $('graph').innerHTML = `<polyline points="${line(se.obs)}" fill="none" stroke="#ffb547" stroke-width="3"/>
+    <polyline points="${line(f)}" fill="none" stroke="#7aa2ff" stroke-width="3" stroke-dasharray="6 6"/>
+    <text x="10" y="16" fill="#9aa6c8" font-size="14">${esc(se.place)} 인구 · 실측(주황) 최근 3시간 · 서울시 예측(파랑)</text>
+    <text x="550" y="16" fill="#eef2ff" font-size="14" text-anchor="end">${last ? Math.round(last.v).toLocaleString() + '명' : ''}</text>`;
+}
+
+function draw(st) {
+  for (const [id, v] of Object.entries(st.stores)) {
+    const d = dots[id]; if (!d) continue;
+    d.setStyle({fillColor: color(v), fillOpacity: 1, radius: v.planned ? 6 + 2 * Math.sqrt(v.planned) : (v.fresh ? 5 : 3.5)});
+    d.setTooltipContent(`${esc(names[id])}<br>빈 테이블 ${v.free}/${v.size}${v.virtual ? ' · 가상 참여' : ''}${v.planned ? ` · 배정 ${v.planned - v.remaining}/${v.planned}` : ''}`);
+  }
+  moveLayer.clearLayers();
+  for (const m of st.moves) {
+    const o = origins[m.origin]; if (!o) continue;
+    L.polyline([o, [m.lat, m.lon]], {color: m.status === 'full' ? '#f87171' : '#7aa2ff', weight: 3,
+      dashArray: m.status === 'chosen' ? '8 8' : null, opacity: .9}).addTo(moveLayer);
+  }
+  const w = st.wave, k = st.kpi || {};
+  if (w) {
+    const planned = w.alloc.reduce((a, x) => a + x.planned, 0);
+    $('wave').innerHTML = `${w.id}회차 · 퇴장 ${w.people.toLocaleString()}명 <span class="pill ${w.reward_on ? 'on' : 'off'}">${w.reward_on ? '보상 켬' : '보상 끔'}</span>`;
+    $('wavesub').textContent = `${kst(w.started_at)} · ${w.teams.toLocaleString()}팀 중 안내 수락 ${w.comply.toLocaleString()}팀 · 배정 ${planned}팀 · 가게 ${w.alloc.length}곳`;
+  } else { $('wave').textContent = '대기 중'; $('wavesub').textContent = ''; }
+  graph(st.series);
+  const tiles = [
+    ['분산률', pct(k.far_share), '도보 500m 밖 가게를 고른 비율'],
+    ['전체 이탈률', pct(k.loss_rate_with), `안내 없음 ${pct(k.loss_rate_none)}`],
+    ['만석 이탈률', pct(k.full_rate), '돌려보냄 ÷ (안내 완료 + 돌려보냄)'],
+    ['보상비', won(k.reward_paid), `계획 ${won(k.planned_cost)}`],
+    ['보상 1원당 증분 매출', k.sales_per_won == null ? '–' : k.sales_per_won.toFixed(2) + '원', '되찾은 손님만 센 하한값'],
+    ['방문 확인', (k.visits ?? 0) + '팀', `추천 ${k.offers ?? 0}건`],
+  ];
+  $('kpis').innerHTML = tiles.map(t => `<div class="kpi"><div class="l">${t[0]}</div><div class="v">${t[1]}</div><div class="s">${t[2]}</div></div>`).join('');
+  const s = st.suggest;
+  $('pop').textContent = s && s.people != null
+    ? `퇴장 인원 제안 ${s.people.toLocaleString()}명 = (${Math.round(s.now).toLocaleString()} − ${Math.round(s.fcst_1h).toLocaleString()}) × α ${s.alpha}`
+    : '퇴장 인원 제안값 없음(실시간 인구 필요)';
+  $('mode').innerHTML = st.replay && st.replay.on ? `<b class="rep">재생 ${esc(st.replay.time)} ×${st.replay.speed}</b>` : '<b class="live">라이브</b>';
+  $('areaName').innerHTML = `지역 <b>${esc(st.name)}</b>`;
+  $('collect').innerHTML = (st.last_collect ? `마지막 수집 ${kst(st.last_collect)}` : '수집 기록 없음') + (st.time_ok ? '' : ' · <b class="warn">시계 확인 필요</b>');
+  const nm = {wave: '회차 배분', tables: '테이블', offer: '추천', choose: '선택', visit: '방문', reset: '초기화', replay: '재생'};
+  $('log').innerHTML = st.log.slice(0, 12).map(e => `<div>${kst(e.ts)} · ${nm[e.type] || esc(e.type)} ${
+    e.type === 'tables' ? esc(e.payload.name) + ' ' + e.payload.used + '/' + e.payload.total
+    : e.type === 'visit' ? (e.payload.result === 'full' ? '자리 없어 돌려보냄' : '보상 ' + won(e.payload.reward))
+    : e.type === 'choose' ? esc(names[e.payload.store_id] || '') : e.type === 'wave' ? `${e.payload.id}회차 ${e.payload.reward_on ? '켬' : '끔'}` : ''}</div>`).join('');
+}
+
+async function refresh() {
+  try { draw(await api(`/api/board/state?area=${AREA}`)); $('net').style.display = 'none'; }
+  catch (e) { $('net').style.display = 'block'; }
+}
+function listen() {
+  const es = new EventSource('/api/stream');
+  es.onmessage = () => { clearTimeout(pending); pending = setTimeout(refresh, 200); };
+  es.onerror = () => { $('net').style.display = 'block'; };
+  es.onopen = () => { $('net').style.display = 'none'; refresh(); };
+}
+
+// ---------- 운영자 콘솔 ----------
+const out = t => $('res').textContent = typeof t === 'string' ? t : JSON.stringify(t, null, 1);
+async function startWave() {
+  const v = $('people').value.trim();
+  try {
+    const w = await api('/api/admin/waves', {method: 'POST', body: JSON.stringify({area: AREA, origin: $('origin').value, people: v === '' ? null : +v})});
+    out(`${w.id}회차: ${w.reward_on ? '보상 켬' : '보상 끔'} · 예측 이탈 ${w.loss_none.toFixed(1)}팀 → ${w.loss_with.toFixed(1)}팀 · 배정 ${w.alloc.length}곳`);
+    refresh();
+  } catch (e) { out(e.message); }
+}
+async function suggest() { try { const s = await api(`/api/admin/suggest?area=${AREA}`); if (s.people != null) $('people').value = s.people; out(s); } catch (e) { out(e.message); } }
+async function loadParams() {
+  const p = await api('/api/admin/params');
+  $('params').innerHTML = Object.keys(p.values).map(k => k === 'reward_mode'
+    ? `<div><label>${PNAME[k]}</label><select id="p_${k}">${p.modes.map(m => `<option value="${m}" ${p.values[k] === m ? 'selected' : ''}>${m === 'auto' ? '자동(혼잡 연동)' : '항상 켬(분산)'}</option>`).join('')}</select></div>`
+    : `<div><label>${PNAME[k] || k} (기본 ${p.defaults[k]})</label><input id="p_${k}" value="${p.values[k]}"></div>`).join('');
+}
+async function saveParams() {
+  const body = {};
+  for (const el of $('params').querySelectorAll('input,select')) body[el.id.slice(2)] = el.tagName === 'SELECT' ? el.value : +el.value;
+  try { await api('/api/admin/params', {method: 'PATCH', body: JSON.stringify(body)}); out('파라미터를 저장했어요'); loadParams(); } catch (e) { out(e.message); }
+}
+async function resetParams() { try { await api('/api/admin/params', {method: 'PATCH', body: JSON.stringify({reset: true})}); out('기본값으로 되돌렸어요'); loadParams(); } catch (e) { out(e.message); } }
+async function replay() { try { out(await api('/api/admin/replay', {method: 'POST', body: JSON.stringify({start: $('rstart').value.trim(), speed: +($('rspeed').value || 1)})})); refresh(); } catch (e) { out(e.message); } }
+async function replayStop() { try { out(await api('/api/admin/replay', {method: 'DELETE'})); refresh(); } catch (e) { out(e.message); } }
+async function resetDemo(b) {
+  if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = '한 번 더 누르면 초기화'; setTimeout(() => { delete b.dataset.armed; b.textContent = '시연 초기화'; }, 3000); return; }
+  try { out(await api('/api/admin/reset', {method: 'POST'})); refresh(); } catch (e) { out(e.message); }
+}
+async function links() {
+  try { const l = await api('/api/admin/qr-links');
+    $('res').innerHTML = l.filter(x => x.area === AREA).map(x => `${esc(x.origin)}: <a href="${esc(x.url)}" target="_blank">${esc(x.url)}</a><br><img src="/api/qr.svg?d=${encodeURIComponent(x.url)}" style="width:180px;background:#fff;border-radius:8px">`).join('<br>');
+  } catch (e) { out(e.message); }
+}
+async function search() {
+  try {
+    const rows = await api(`/api/admin/stores?area=${AREA}&q=${encodeURIComponent($('q').value)}`);
+    $('res').innerHTML = rows.map(r => `${esc(r.name)} · ${r.dist}m · 추정 ${r.tables_est}테이블${r.registered ? ` · 등록 ${r.used}/${r.total}` : ''}
+      <a href="#" onclick="reg('${r.id}');return false">등록</a>${r.registered ? ` <a href="#" onclick="bind('${r.id}');return false">단말 연결</a>` : ''}`).join('<br>') || '없음';
+  } catch (e) { out(e.message); }
+}
+async function reg(id) {
+  const total = prompt('전체 테이블 수'); if (!total) return;
+  const used = prompt('지금 사용 중 테이블 수', '0');
+  const hours = (prompt('오늘 영업시간 (예: 17:00-02:00)', '00:00-23:59') || '00:00-23:59').split('-');
+  try {
+    const r = await api(`/api/admin/stores/${id}/register`, {method: 'POST', body: JSON.stringify({total: +total, used: +used, open_from: hours[0], open_to: hours[1]})});
+    $('res').innerHTML = `사장님 화면(한 번만 보여요): <a href="${esc(r.owner_url)}" target="_blank">${esc(r.owner_url)}</a><br><img src="/api/qr.svg?d=${encodeURIComponent(r.owner_url)}" style="width:180px;background:#fff;border-radius:8px">`;
+    refresh();
+  } catch (e) { out(e.message); }
+}
+async function bind(id) {
+  const dev = prompt('단말 기기 id', 'esp32-01'); if (!dev) return;
+  try { const r = await api('/api/admin/devices', {method: 'POST', body: JSON.stringify({device_id: dev, store_id: id})});
+    out(`단말 ${r.device_id} 연결. 기기 토큰(한 번만 보여요): ${r.token}`); } catch (e) { out(e.message); }
+}
+init().catch(e => { document.body.insertAdjacentHTML('beforeend', `<div class="banner" style="display:block">${esc(e.message)}</div>`); });
+</script>
+</body>
+</html>

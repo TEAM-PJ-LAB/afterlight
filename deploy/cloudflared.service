@@ -1,0 +1,15 @@
+[Unit]
+Description=AFTERLIGHT public address (Cloudflare Tunnel)
+After=network-online.target afterlight-server.service
+Wants=network-online.target
+
+[Service]
+User=@USER@
+# 이름 있는 터널: /etc/cloudflared/config.yml이 있으면 그것으로 연다(고정 주소).
+# 없으면 임시 터널(trycloudflare.com, 주소가 켤 때마다 바뀜). 주소는 서버가 127.0.0.1:20241/quicktunnel에서 읽는다.
+ExecStart=/bin/sh -c 'if [ -f /etc/cloudflared/config.yml ]; then exec cloudflared --no-autoupdate --metrics 127.0.0.1:20241 --config /etc/cloudflared/config.yml tunnel run; else exec cloudflared --no-autoupdate --metrics 127.0.0.1:20241 tunnel --url http://localhost:8000; fi'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

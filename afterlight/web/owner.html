@@ -1,1 +1,88 @@
-<!doctype html><title>x</title>
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1020">
+<title>AFTERLIGHT · 사장님</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="banner" id="net">연결이 끊겼어요. 다시 연결하는 중…</div>
+<div class="wrap">
+  <div class="brand"><i></i>AFTERLIGHT 사장님</div>
+  <h1 id="name">불러오는 중…</h1>
+  <p class="sub" id="hours"></p>
+
+  <div class="card" id="setup" style="display:none">
+    <div class="name">전체 테이블 수를 알려 주세요</div>
+    <div class="meta">처음 한 번만 넣으면 돼요.</div>
+    <input class="codein" id="total" inputmode="numeric" pattern="[0-9]*" placeholder="예: 10">
+    <button class="btn" onclick="setTotal()">저장</button>
+  </div>
+
+  <div class="card center" id="tables" style="display:none">
+    <div class="muted">사용 중인 테이블</div>
+    <div class="big"><span id="used">-</span><span class="muted" style="font-size:32px"> / <span id="tot">-</span></span></div>
+    <div class="meta" id="free"></div>
+    <div class="pad">
+      <button onclick="delta(-1)" aria-label="한 테이블 비었음">−</button>
+      <button class="plus" onclick="delta(1)" aria-label="한 테이블 찼음">+</button>
+    </div>
+    <div class="meta">손님이 앉으면 +, 나가면 −</div>
+  </div>
+
+  <div class="card">
+    <div class="row"><div class="name">방문 확인</div><div class="muted" id="incoming"></div></div>
+    <div class="meta">손님 폰의 6자리 코드를 넣어 주세요.</div>
+    <input class="codein" id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000">
+    <button class="btn" onclick="visit('seated')">자리 안내 완료</button>
+    <button class="btn ghost" onclick="visit('full')">자리가 없어 돌려보냄</button>
+    <div class="msg" id="msg"></div>
+  </div>
+</div>
+<script>
+const TOKEN = location.pathname.split('/').pop();
+const net = document.getElementById('net');
+const $ = id => document.getElementById(id);
+const won = n => Math.round(n).toLocaleString('ko-KR') + '원';
+async function api(path, opt = {}) {
+  try {
+    const r = await fetch(path, {...opt, headers: {'Content-Type': 'application/json', 'X-Store-Token': TOKEN}});
+    net.style.display = 'none';
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(j.message || r.status), {code: j.error, status: r.status});
+    return j;
+  } catch (e) { if (!e.status) net.style.display = 'block'; throw e; }
+}
+function show(s) {
+  $('name').textContent = s.name;
+  $('hours').textContent = s.open_from ? `오늘 영업 ${s.open_from}~${s.open_to}` : '';
+  const has = !!s.total;
+  $('setup').style.display = has ? 'none' : 'block';
+  $('tables').style.display = has ? 'block' : 'none';
+  if (has) { $('used').textContent = s.used ?? 0; $('tot').textContent = s.total; $('free').textContent = `빈 테이블 ${s.total - (s.used ?? 0)}개`; }
+  if ('incoming' in s) $('incoming').textContent = `오는 중 ${s.incoming}팀 · 확인 ${s.visits}팀`;
+}
+async function refresh() { try { show(await api('/api/store/me')); } catch (e) { if (e.status === 401) $('name').textContent = '링크가 맞지 않아요'; } }
+async function delta(d) { try { show(await api('/api/store/tables', {method: 'POST', body: JSON.stringify({delta: d})})); refresh(); } catch (e) { msg(e.message, false); } }
+async function setTotal() {
+  const t = parseInt($('total').value, 10);
+  if (!(t > 0)) return msg('1 이상 숫자를 넣어 주세요', false);
+  try { await api('/api/store/tables', {method: 'POST', body: JSON.stringify({total: t, used: 0})}); refresh(); } catch (e) { msg(e.message, false); }
+}
+function msg(t, ok) { const m = $('msg'); m.textContent = t; m.className = 'msg ' + (ok ? 'ok' : 'bad'); }
+async function visit(result) {
+  const code = $('code').value.replace(/\D/g, '');
+  if (code.length !== 6) return msg('코드 6자리를 넣어 주세요', false);
+  try {
+    const r = await api('/api/store/visits', {method: 'POST', body: JSON.stringify({code, result})});
+    msg(result === 'seated' ? `확인됐어요. 손님에게 ${won(r.reward)} 지급` : '돌려보냄으로 기록했어요', true);
+    $('code').value = '';
+    if (result === 'seated') delta(1); else refresh();
+  } catch (e) { msg(e.message, false); }
+}
+refresh(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>

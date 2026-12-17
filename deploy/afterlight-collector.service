@@ -1,0 +1,15 @@
+[Unit]
+Description=AFTERLIGHT Seoul real-time population collector
+After=network-online.target afterlight-server.service
+Wants=network-online.target
+
+[Service]
+User=@USER@
+WorkingDirectory=@DIR@
+EnvironmentFile=-/etc/afterlight.env
+ExecStart="@DIR@/.venv/bin/python" -m afterlight.collector
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

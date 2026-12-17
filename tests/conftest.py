@@ -12,7 +12,7 @@ from afterlight.config import Settings  # noqa: E402
 from afterlight.hub import Hub  # noqa: E402
 
 ADMIN = 'test-admin-token'
-T0 = 1797500000.0  # 2026-12-18 금 21:33 KST 근처
+T0 = 1797500000.0  # 2026-12-17 18:33 KST
 
 
 class Clock:
@@ -30,7 +30,8 @@ def clock():
 
 @pytest.fixture
 def cfg(tmp_path):
-    return Settings(db_path=str(tmp_path / 'hub.db'), admin_token=ADMIN, data_dir=os.path.join(ROOT, 'data'))
+    return Settings(db_path=str(tmp_path / 'hub.db'), admin_token=ADMIN, data_dir=os.path.join(ROOT, 'data'),
+                    params_path=str(tmp_path / 'params.json'))
 
 
 @pytest.fixture

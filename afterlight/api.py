@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import time
+import urllib.request
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
@@ -200,6 +201,16 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     def admin_wave(body: dict = Body(...)):
         return hub.start_wave(str(body.get('area', '')), body.get('origin'), _int(body.get('people')))
 
+    @app.get('/api/admin/params', dependencies=[Depends(admin)])
+    def admin_params():
+        return hub.params()
+
+    @app.patch('/api/admin/params', dependencies=[Depends(admin)])
+    def admin_set_params(body: dict = Body(...)):
+        body = dict(body)
+        reset = bool(body.pop('reset', False))
+        return hub.set_params(body, reset=reset)
+
     @app.get('/api/admin/report', dependencies=[Depends(admin)])
     def admin_report(wave_id: int):
         return hub.report(wave_id)
@@ -283,8 +294,28 @@ def _int(v):
         raise HubError(422, 'bad_number', f'숫자가 아님: {v}') from None
 
 
+_tunnel = {'t': 0.0, 'url': ''}
+
+
+def _quick_tunnel_url(cfg: Settings) -> str:
+    """임시 터널이면 cloudflared 지표 서버(/quicktunnel)에서 지금 주소를 읽는다. 60초 동안 기억한다."""
+    if time.monotonic() - _tunnel['t'] < 60:
+        return _tunnel['url']
+    url = ''
+    try:
+        with urllib.request.urlopen(cfg.tunnel_metrics.rstrip('/') + '/quicktunnel', timeout=0.5) as r:
+            host = json.loads(r.read()).get('hostname') or ''
+            url = f'https://{host}' if host else ''
+    except Exception:  # noqa: BLE001
+        pass
+    _tunnel.update(t=time.monotonic(), url=url)
+    return url
+
+
 def _base(cfg: Settings, req: Request) -> str:
-    return cfg.public_url.rstrip('/') if cfg.public_url else str(req.base_url).rstrip('/')
+    if cfg.public_url:
+        return cfg.public_url.rstrip('/')
+    return _quick_tunnel_url(cfg) or str(req.base_url).rstrip('/')
 
 
 app = create_app() if os.environ.get('AFTERLIGHT_NO_APP') != '1' else None

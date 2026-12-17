@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS devices(
 CREATE TABLE IF NOT EXISTS waves(
   id INTEGER PRIMARY KEY AUTOINCREMENT, area TEXT NOT NULL, origin TEXT NOT NULL, started_at REAL,
   people INTEGER, teams INTEGER, comply INTEGER, reward_on INTEGER, loss_none REAL, loss_with REAL,
-  unmet INTEGER, planned_cost REAL, closed_at REAL);
+  unmet INTEGER, planned_cost REAL, params TEXT, closed_at REAL);
 CREATE TABLE IF NOT EXISTS alloc(
   wave_id INTEGER NOT NULL, store_id TEXT NOT NULL, planned INTEGER NOT NULL, remaining INTEGER NOT NULL,
   cost REAL NOT NULL, dist REAL NOT NULL, PRIMARY KEY(wave_id, store_id));
@@ -45,7 +45,46 @@ def connect(path: str) -> sqlite3.Connection:
     con.execute('PRAGMA synchronous=FULL')
     con.execute('PRAGMA foreign_keys=ON')
     con.executescript(SCHEMA)
+    if 'params' not in {r[1] for r in con.execute('PRAGMA table_info(waves)')}:
+        con.execute('ALTER TABLE waves ADD COLUMN params TEXT')
     return con
+
+
+class Result:
+    """잠금 안에서 다 읽어 둔 결과. sqlite3.Cursor처럼 쓴다."""
+    __slots__ = ('rows', 'rowcount', 'lastrowid')
+
+    def __init__(self, cur: sqlite3.Cursor):
+        self.rows = cur.fetchall() if cur.description else []
+        self.rowcount, self.lastrowid = cur.rowcount, cur.lastrowid
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+class LockedCon:
+    """여러 스레드(웹 요청)가 연결 하나를 같이 쓰므로, 모든 호출을 한 잠금으로 줄 세운다."""
+
+    def __init__(self, con: sqlite3.Connection, lock):
+        self.raw, self.lock = con, lock
+
+    def execute(self, sql: str, params=()) -> Result:
+        with self.lock:
+            return Result(self.raw.execute(sql, params))
+
+    def executemany(self, sql: str, seq) -> Result:
+        with self.lock:
+            return Result(self.raw.executemany(sql, seq))
+
+    def backup(self, target, **kw):
+        with self.lock:
+            return self.raw.backup(target, **kw)
 
 
 def backup(con: sqlite3.Connection, dest_dir: str, name: str) -> str | None:

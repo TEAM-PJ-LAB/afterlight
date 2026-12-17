@@ -12,7 +12,8 @@ import secrets
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -22,6 +23,12 @@ from . import engine as E
 from .config import Settings
 
 KST = timezone(timedelta(hours=9))
+
+# 운영자 콘솔에서 바꿀 수 있는 파라미터: 이름 → (최소, 최대). reward_mode는 따로 검사한다.
+PARAMS = {'max_fill': (0.0, 1.0), 'k': (0.0, 100.0), 'd0': (0.0, 2000.0), 'cap': (0.0, 100000.0),
+          'thr': (0.0, 1.0), 'alpha': (0.0, 1.0), 'group': (1.0, 10.0), 'comply': (0.0, 1.0),
+          'virtual_part': (0.0, 1.0)}
+MODES = ('auto', 'always')
 
 
 class HubError(Exception):
@@ -62,28 +69,32 @@ class Area:
     places: list
     event_place: str
     index: dict              # 가게 id → 배열 위치
+    vkey: np.ndarray         # 가상 참여 선정용 고정 값(가게 id SHA-256 → 0~1)
 
 
 class Hub:
     def __init__(self, cfg: Settings, clock=time.time):
         self.cfg, self.now = cfg, clock
-        self.p = E.Params(lam=cfg.lam, k=cfg.k, d0=cfg.d0, cap=cfg.cap, max_fill=cfg.max_fill, thr=cfg.thr)
+        self.defaults = {k: getattr(cfg, k) for k in (*PARAMS, 'reward_mode')}
+        self._load_params()
+        self.min_clock = datetime.strptime(cfg.min_clock, '%Y-%m-%d %H:%M').replace(tzinfo=KST).timestamp()
         self.lock = threading.RLock()
         self.sinks = []
-        self.con = dbm.connect(cfg.db_path)
+        self.con = dbm.LockedCon(dbm.connect(cfg.db_path), self.lock)
         self.areas = self._load_areas()
         self.replay = None   # (실제 시작 시각, 녹화 시작 시각 'YYYY-MM-DD HH:MM', 배속)
 
     @contextmanager
     def tx(self):
-        """한 묶음을 원자적으로 쓴다(자동 커밋 연결 위에 BEGIN IMMEDIATE)."""
-        self.con.execute('BEGIN IMMEDIATE')
-        try:
-            yield
-        except BaseException:
-            self.con.execute('ROLLBACK')
-            raise
-        self.con.execute('COMMIT')
+        """한 묶음을 원자적으로 쓴다(자동 커밋 연결 위에 BEGIN IMMEDIATE). 잠금을 묶음 끝까지 쥔다."""
+        with self.lock:
+            self.con.execute('BEGIN IMMEDIATE')
+            try:
+                yield
+            except BaseException:
+                self.con.execute('ROLLBACK')
+                raise
+            self.con.execute('COMMIT')
 
     # ---------- 적재 ----------
     def _load_areas(self) -> dict:
@@ -106,7 +117,8 @@ class Hub:
                 tables_est=np.ceil(seats / self.cfg.seats_per_table).astype(int),
                 dist={o['id']: np.hypot(x - o['x'], y - o['y']) * self.cfg.walk for o in a['origins']},
                 origins={o['id']: o for o in a['origins']}, places=a['places'], event_place=a['event_place'],
-                index={sid: i for i, sid in enumerate(ids)})
+                index={sid: i for i, sid in enumerate(ids)},
+                vkey=np.array([int(hashlib.sha256(s.encode()).hexdigest()[:8], 16) / 2**32 for s in ids]))
             with self.tx():
                 self.con.executemany('INSERT OR IGNORE INTO stores(id, area) VALUES(?, ?)', [(s, key) for s in ids])
         return out
@@ -116,6 +128,60 @@ class Hub:
             if origin in a.origins:
                 return a
         raise HubError(404, 'unknown_origin', '모르는 출발 지점')
+
+    # ---------- 파라미터 ----------
+    def _rebuild(self):
+        c = self.cfg
+        self.p = E.Params(lam=c.lam, k=c.k, d0=c.d0, cap=c.cap, max_fill=c.max_fill, thr=c.thr)
+
+    def _load_params(self):
+        try:
+            saved = json.load(open(self.cfg.params_path, encoding='utf-8'))
+        except (OSError, ValueError):
+            saved = {}
+        for k, v in saved.items():
+            if k in self.defaults:
+                setattr(self.cfg, k, v)
+        self._rebuild()
+
+    def params(self) -> dict:
+        return {'values': {k: getattr(self.cfg, k) for k in self.defaults}, 'defaults': dict(self.defaults),
+                'ranges': {k: list(r) for k, r in PARAMS.items()}, 'modes': list(MODES)}
+
+    def set_params(self, changes: dict, reset: bool = False) -> dict:
+        new = dict(self.defaults) if reset else {k: getattr(self.cfg, k) for k in self.defaults}
+        for k, v in (changes or {}).items():
+            if k == 'reward_mode':
+                if v not in MODES:
+                    raise HubError(422, 'bad_param', f'reward_mode는 {MODES} 중 하나')
+                new[k] = v
+                continue
+            if k not in PARAMS:
+                raise HubError(422, 'bad_param', f'바꿀 수 없는 파라미터: {k}')
+            try:
+                x = float(v)
+            except (TypeError, ValueError):
+                raise HubError(422, 'bad_param', f'{k}: 숫자가 아님') from None
+            lo, hi = PARAMS[k]
+            if not (lo <= x <= hi) or math.isnan(x):
+                raise HubError(422, 'bad_param', f'{k}: {lo}~{hi} 범위 밖')
+            new[k] = x
+        with self.lock:
+            for k, v in new.items():
+                setattr(self.cfg, k, v)
+            self._rebuild()
+            changed = {k: v for k, v in new.items() if v != self.defaults[k]}
+            os.makedirs(os.path.dirname(os.path.abspath(self.cfg.params_path)), exist_ok=True)
+            tmp = self.cfg.params_path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(changed, f, ensure_ascii=False)
+            os.replace(tmp, self.cfg.params_path)
+            out = self.params()
+            self.emit('params', None, out['values'])
+            return out
+
+    def time_ok(self) -> bool:
+        return self.now() >= self.min_clock
 
     # ---------- 이벤트 ----------
     def emit(self, type_: str, area: str | None, payload: dict):
@@ -147,7 +213,15 @@ class Hub:
                 else:
                     free[i] = int(math.floor(r['total_tables'] * (1 - self.cfg.occ)))
             part[i] = bool(r['participating']) and bool(r['total_tables']) and _open_now(r['open_from'], r['open_to'], now)
+        if self.cfg.virtual_part > 0:
+            reg = np.zeros(len(size), bool)
+            for sid in self._store_rows(area):
+                reg[area.index[sid]] = True
+            part |= self.virtual_mask(area) & ~reg
         return size, free, part, fresh
+
+    def virtual_mask(self, area: Area) -> np.ndarray:
+        return area.vkey < self.cfg.virtual_part
 
     def register_store(self, store_id: str, total: int, open_from: str, open_to: str,
                        participating: bool = True, used: int | None = None, name: str | None = None) -> dict:
@@ -297,6 +371,8 @@ class Hub:
                 raise HubError(409, 'no_demand', '퇴장 인원을 넣어 주세요(실시간 인구 없음)')
         if people < 0:
             raise HubError(422, 'bad_people', '퇴장 인원은 0 이상')
+        if not self.time_ok():
+            raise HubError(409, 'clock_not_set', '서버 시계가 맞지 않아 회차를 열 수 없음')
         with self.lock:
             self.expire()
             now = self.now()
@@ -306,14 +382,15 @@ class Hub:
             d = a.dist[origin]
             teams = int(round(people / self.cfg.group))
             comply = int(round(teams * self.cfg.comply))
-            w = E.plan_wave(teams, comply, size.astype(float), free, d, part, self.p, rounding='nearest')
+            p = self.p if self.cfg.reward_mode == 'auto' else replace(self.p, thr=-1.0)
+            w = E.plan_wave(teams, comply, size.astype(float), free, d, part, p, rounding='nearest')
             planned_cost = float((w.plan * w.cost).sum())
             with self.tx():
                 cur = self.con.execute(
                     'INSERT INTO waves(area, origin, started_at, people, teams, comply, reward_on, loss_none, '
-                    'loss_with, unmet, planned_cost) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                    'loss_with, unmet, planned_cost, params) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                     (area_key, origin, now, people, teams, comply, int(w.on), w.loss_none, w.loss_with,
-                     w.unmet, planned_cost))
+                     w.unmet, planned_cost, json.dumps(self.params()['values'])))
                 wid = cur.lastrowid
                 idx = np.flatnonzero(w.plan)
                 self.con.executemany('INSERT INTO alloc VALUES(?,?,?,?,?,?)',
@@ -393,7 +470,9 @@ class Hub:
         o = self.con.execute('SELECT * FROM offers WHERE id=?', (oid,)).fetchone()
         if not o:
             raise HubError(404, 'unknown_offer', '모르는 추천')
+        a = self.areas[o['area']]
         return {'offer_id': o['id'], 'status': o['status'], 'reward_on': bool(o['reward_on']),
+                'area_name': a.name, 'origin_name': a.origins[o['origin']]['name'],
                 'stores': json.loads(o['stores']), 'hold_until': o['hold_until'], 'chosen_store': o['chosen_store'],
                 'code': o['code'] if o['status'] in ('chosen', 'visited') else None, 'code_until': o['code_until'],
                 'reward': o['reward'], 'server_time': self.now()}
@@ -522,6 +601,7 @@ class Hub:
         a = self.areas[area_key]
         o = next(iter(a.origins))
         return {'area': area_key, 'name': a.name, 'origins': list(a.origins.values()),
+                'walk': self.cfg.walk, 'far_m': self.cfg.far_m,
                 'stores': [{'id': a.ids[i], 'name': a.names[i], 'lat': float(a.lat[i]), 'lon': float(a.lon[i]),
                             'dist': round(float(a.dist[o][i]))} for i in range(len(a.ids))]}
 
@@ -533,18 +613,45 @@ class Hub:
         if w:
             for r in self.con.execute('SELECT * FROM alloc WHERE wave_id=?', (w['id'],)):
                 alloc[r['store_id']] = (r['planned'], r['remaining'])
+        virt = self.virtual_mask(a) if self.cfg.virtual_part > 0 else np.zeros(len(size), bool)
         live = {}
         for i in np.flatnonzero(part | fresh):
-            live[a.ids[i]] = {'size': int(size[i]), 'free': int(free[i]), 'part': bool(part[i])}
+            live[a.ids[i]] = {'size': int(size[i]), 'free': int(free[i]), 'part': bool(part[i]),
+                              'fresh': bool(fresh[i]), 'virtual': bool(virt[i] and part[i] and not fresh[i])}
         for sid, (pl, rem) in alloc.items():
-            live.setdefault(sid, {'size': int(size[a.index[sid]]), 'free': int(free[a.index[sid]]), 'part': True})
+            i = a.index[sid]
+            live.setdefault(sid, {'size': int(size[i]), 'free': int(free[i]), 'part': True, 'fresh': bool(fresh[i]),
+                                  'virtual': bool(virt[i])})
             live[sid] |= {'planned': pl, 'remaining': rem}
+        moves = []
+        if w:
+            for r in self.con.execute("SELECT chosen_store, status, origin FROM offers WHERE wave_id=? AND "
+                                      "status IN ('chosen','visited','full')", (w['id'],)):
+                i = a.index[r['chosen_store']]
+                moves.append({'store_id': r['chosen_store'], 'status': r['status'], 'origin': r['origin'],
+                              'lat': float(a.lat[i]), 'lon': float(a.lon[i])})
         log = [dict(r) | {'payload': json.loads(r['payload'])} for r in self.con.execute(
             'SELECT id, ts, type, payload FROM events WHERE area=? ORDER BY id DESC LIMIT 30', (area_key,))]
         return {'area': area_key, 'now': self.now(), 'wave': self.wave_summary(w['id']) if w else None,
                 'kpi': self.kpis(area_key), 'stores': live, 'suggest': self.suggest_people(area_key),
                 'population': {p: self.population(p) for p in a.places}, 'log': log,
-                'replay': self.replay_info()}
+                'replay': self.replay_info(), 'moves': moves, 'series': self.series(a.event_place),
+                'name': a.name, 'last_collect': self.con.execute('SELECT MAX(ts) FROM population').fetchone()[0],
+                'params': self.params()['values'], 'time_ok': self.time_ok()}
+
+    def series(self, place: str, hours: int = 3) -> dict:
+        """퇴장 물결 그래프: 최근 실측(중앙값)과 마지막 실측의 서울시 예측."""
+        last = self.population(place)
+        if not last:
+            return {'place': place, 'obs': [], 'fcst': []}
+        t1 = datetime.strptime(last['ppltn_time'], '%Y-%m-%d %H:%M')
+        lo, hi = (t1 - timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M'), (t1 + timedelta(hours=hours)).strftime('%Y-%m-%d %H:%M')
+        obs = [{'t': r['ppltn_time'], 'v': (r['pmin'] + r['pmax']) / 2} for r in self.con.execute(
+            'SELECT ppltn_time, pmin, pmax FROM population WHERE place=? AND ppltn_time BETWEEN ? AND ? '
+            'ORDER BY ppltn_time', (place, lo, last['ppltn_time']))]
+        fc = [{'t': f['time'], 'v': (f['pmin'] + f['pmax']) / 2} for f in last['fcst']
+              if f.get('time') and last['ppltn_time'] < f['time'] <= hi]
+        return {'place': place, 'obs': obs, 'fcst': sorted(fc, key=lambda x: x['t'])}
 
     def report(self, wave_id: int) -> dict:
         w = self.con.execute('SELECT * FROM waves WHERE id=?', (wave_id,)).fetchone()
@@ -587,5 +694,6 @@ class Hub:
     def health(self) -> dict:
         last = self.con.execute('SELECT MAX(ts) FROM population').fetchone()[0]
         return {'ok': True, 'time': self.now(), 'kst': _kst(self.now()).isoformat(timespec='seconds'),
+                'time_ok': self.time_ok(), 'time_synced': os.path.exists('/run/systemd/timesync/synchronized'),
                 'last_collect': last, 'areas': {k: len(a.ids) for k, a in self.areas.items()},
                 'replay': self.replay_info()}

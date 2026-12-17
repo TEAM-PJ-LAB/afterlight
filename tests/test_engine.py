@@ -28,6 +28,9 @@ SCENARIOS = [
 def reference(tmp_path_factory):
     pytest.importorskip('pyproj')
     pytest.importorskip('pandas')
+    for gu in ('중구', '종로구'):
+        if not os.path.exists(os.path.join(ROOT, 'data', 'raw', f'일반음식점_{gu}.csv')):
+            pytest.skip(f'data/raw/일반음식점_{gu}.csv 없음(서울 열린데이터광장 OA-16094)')
     base = tmp_path_factory.mktemp('ref')
     src, raw = base / 'src', base / 'data' / 'raw'
     src.mkdir(); raw.mkdir(parents=True)
@@ -105,3 +108,43 @@ def test_t2_cap_respected_and_cheapest_first():
 def test_t2_reward_formula():
     d = np.array([0, 300, 301, 500, 1300, 5000.0])
     assert E.reward_cost(d, P).tolist() == [0, 0, 5, 1000, 5000, 5000]
+
+
+# ---- T2: 테이블 단위 반올림, 시계, 가상 참여 ----
+def test_t2_nearest_gives_one_table_each(hub):
+    from conftest import demo_stores
+    demo_stores(hub, n=5, used=8, dist=650)
+    w = hub.start_wave('ddp', 'ddp', 3000)
+    assert w['reward_on'] and sorted(a['planned'] for a in w['alloc']) == [1] * 5
+
+
+def test_t2_sim2_rounding_gives_zero_on_small_stores():
+    est = np.full(N, 2)
+    part = np.ones(N, bool)
+    sizes = np.full(N, 10.0)
+    w = E.plan_wave(1500, 750, sizes, est, D_, part, P, rounding='sim2')
+    assert w.plan.max() <= 1
+
+
+def test_t2_clock_rule(hub, clock):
+    import pytest as _p
+    from afterlight.hub import HubError
+    clock.t = hub.min_clock - 1
+    with _p.raises(HubError) as e:
+        hub.start_wave('ddp', 'ddp', 3000)
+    assert e.value.code == 'clock_not_set'
+    clock.t = hub.min_clock
+    assert hub.start_wave('ddp', 'ddp', 3000)
+
+
+def test_t2_virtual_participation(hub):
+    hub.set_params({'virtual_part': 0.2})
+    a = hub.areas['ddp']
+    _, _, part, _ = hub.capacity(a)
+    share = part.mean()
+    assert 0.15 < share < 0.25
+    assert (part == hub.virtual_mask(a)).all()       # 같은 가게가 늘 같은 결과
+    w = hub.start_wave('ddp', 'ddp', 6000)
+    assert w['reward_on'] and w['alloc']
+    hub.set_params({}, reset=True)
+    assert not hub.capacity(a)[2].any()

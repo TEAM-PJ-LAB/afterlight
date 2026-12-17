@@ -134,24 +134,46 @@ def test_t4_code_race_pays_once(client, hub):
 
 # ---------- T5 ----------
 def test_t5_end_to_end_s2(client, hub):
-    stores = dict(demo_stores(hub, n=5, used=7))
-    w = start(client)
-    assert w['reward_on'] and w['alloc']
+    """PRD S2: 시연 가게 5곳(전체 10, 사용 중 8) → 퇴장 3,000명 → 심사위원 5명의 1순위가 모두 다르다."""
+    stores = dict(demo_stores(hub, n=5, used=8, dist=650))
+    w = start(client, people=3000)
+    assert w['reward_on'] and sorted(a['planned'] for a in w['alloc']) == [1] * 5
     judges = [new_citizen(client) for _ in range(5)]
-    paid = 0
+    firsts, paid = [], 0
     for j in judges:
         o = j.get('/api/offers', params={'origin': 'ddp'}).json()
-        if o['status'] != 'offered':
-            continue
-        pick = o['stores'][0]['store_id']
-        ch = j.post(f"/api/offers/{o['offer_id']}/choose", json={'store_id': pick}).json()
-        v = client.post('/api/store/visits', json={'code': ch['code']}, headers={'X-Store-Token': stores[pick]}).json()
+        assert o['status'] == 'offered'
+        firsts.append(o['stores'][0]['store_id'])
+    assert len(set(firsts)) == 5
+    for j, pick in zip(judges, firsts):
+        oid = j.get('/api/me').json()['offer']['offer_id']
+        ch = j.post(f"/api/offers/{oid}/choose", json={'store_id': pick}).json()
+        v = client.post('/api/store/visits', json={'code': ch['code'], 'result': 'seated'},
+                        headers={'X-Store-Token': stores[pick]}).json()
+        assert v['reward'] > 0 and j.get('/api/me').json()['wallet']['balance'] == v['reward']
         paid += v['reward']
-    k = client.get('/api/board/state', params={'area': 'ddp'}).json()['kpi']
-    assert k['visits'] >= 1 and k['reward_paid'] == paid
+    st = client.get('/api/board/state', params={'area': 'ddp'}).json()
+    k = st['kpi']
+    assert k['visits'] == 5 and k['reward_paid'] == paid and k['far_share'] == 1.0
+    assert len(st['moves']) == 5 and all(m['status'] == 'visited' for m in st['moves'])
+    assert k['sales_per_won'] is not None and k['sales_per_won'] > 0
     assert client.get('/api/board/stores', params={'area': 'ddp'}).json()['stores']
     assert client.get('/c').status_code == client.get('/board').status_code == 200
     assert client.get('/api/qr.svg', params={'d': 'https://example.org/c?o=ddp'}).text.startswith('<?xml')
+
+
+def test_t3_params(client, hub):
+    assert client.get('/api/admin/params').status_code == 401
+    r = client.patch('/api/admin/params', json={'max_fill': 1.5}, headers=H)
+    assert r.status_code == 422 and r.json()['error'] == 'bad_param'
+    assert client.patch('/api/admin/params', json={'nope': 1}, headers=H).status_code == 422
+    assert client.patch('/api/admin/params', json={'reward_mode': 'x'}, headers=H).status_code == 422
+    v = client.patch('/api/admin/params', json={'alpha': 0.25, 'reward_mode': 'always'}, headers=H).json()['values']
+    assert v['alpha'] == 0.25 and v['reward_mode'] == 'always' and hub.cfg.alpha == 0.25
+    demo_stores(hub, used=2)
+    w = start(client, people=20)            # 한산해도 분산 모드면 보상을 켠다
+    assert w['reward_on']
+    assert client.patch('/api/admin/params', json={'reset': True}, headers=H).json()['values']['reward_mode'] == 'auto'
 
 
 def test_quiet_wave_recommends_without_reward(client, hub):

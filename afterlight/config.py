@@ -18,8 +18,11 @@ class Settings:
     db_path: str = os.path.join(ROOT, 'data', 'afterlight.db')
     rec_dir: str = os.path.join(ROOT, 'data', 'rec')
     backup_dir: str = ''                 # 회차마다 DB를 복사할 곳(USB 메모리). 비우면 안 한다
-    public_url: str = ''                 # QR에 넣을 고정 공개 주소(터널). 비우면 요청 주소를 쓴다
+    public_url: str = ''                 # QR에 넣을 고정 공개 주소(터널). 비우면 임시 터널 주소, 그것도 없으면 요청 주소
+    tunnel_metrics: str = 'http://127.0.0.1:20241'  # cloudflared 지표 서버(임시 터널 주소 확인용)
     admin_token: str = ''                # 비우면 data/secrets.json에 만들어 둔다
+    params_path: str = ''                # 콘솔에서 바꾼 파라미터. 비우면 data/params.json
+    min_clock: str = '2026-12-17 00:00'  # 서버 시계가 이보다 이르면(KST) 회차를 열지 않는다
 
     # 엔진 (sim2.py와 같은 값)
     lam: float = 250.0
@@ -42,13 +45,15 @@ class Settings:
     group: float = 2.0                   # 평균 일행 g (가정, 성수 사장님 답으로 고친다)
     comply: float = 0.5                  # 안내 수락률 (가정)
     alpha: float = 0.3                   # 퇴장 인원 중 근처에서 먹고 갈 비율 (가정, 근거 수치 없음)
+    reward_mode: str = 'auto'            # auto(혼잡 연동) 또는 always(분산 모드)
+    virtual_part: float = 0.0            # 가상 참여율. S1 실측 기록 때만 0.2
     ticket: float = 34671 / 2            # 1인 객단가(원), 기획안
 
     # 운영
     hold_s: int = 120                    # 추천 1순위 임시 잡기
     code_ttl_s: int = 900                # 코드 유효 15분
     far_m: float = 500.0                 # 분산률 기준 거리
-    rate_per_10s: int = 60               # IP당 공개 요청 한도
+    rate_per_10s: int = 120              # IP당 공개 요청 한도
     collector_url: str = 'http://openapi.seoul.go.kr:8088/{key}/json/citydata_ppltn/1/5/{place}'
     seoul_key: str = ''
     collect_every_s: int = 300
@@ -60,6 +65,8 @@ class Settings:
                 setattr(self, f.name, type(getattr(self, f.name))(v))
         if not self.seoul_key:
             self.seoul_key = os.environ.get('SEOUL_API_KEY', '')
+        if not self.params_path:
+            self.params_path = os.path.join(self.data_dir, 'params.json')
         if not self.admin_token:
             self.admin_token = self._secret('admin_token')
 
