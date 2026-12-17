@@ -161,3 +161,40 @@ def test_clock_file_never_in_real_data_dir(cfg, clock):
     h.set_clock(clock.t + 100)
     assert not os.path.exists(os.path.join(ROOT, 'data', 'clock_offset.json'))
     assert os.path.exists(os.path.join(os.path.dirname(cfg.params_path), 'clock_offset.json'))
+
+
+# ---------- 확정 기록(지급) / 보통 기록(잡기) ----------
+def test_durable_only_for_money_and_waves(hub):
+    raw = hub.con.raw
+    assert raw.execute('PRAGMA synchronous').fetchone()[0] == 1          # NORMAL
+    seen = []
+    orig = hub.con.execute
+
+    def spy(sql, params=()):
+        if sql.startswith('PRAGMA synchronous'):
+            seen.append(sql)
+        return orig(sql, params)
+    hub.con.execute = spy
+    stores = demo_stores(hub, n=5, total=10, used=7, dist=900)
+    n_reg = len(seen)
+    assert n_reg == 2 * 5                                                  # 가게 등록 5번: FULL → NORMAL
+    hub.start_wave('ddp', people=5000)
+    assert seen[-2:] == ['PRAGMA synchronous=FULL', 'PRAGMA synchronous=NORMAL']
+    k = len(seen)
+    o = hub.offers('d1', 'ddp')
+    c = hub.choose('d1', o['offer_id'], o['stores'][0]['store_id'])
+    assert len(seen) == k                                                  # 추천·선택은 보통 기록
+    hub.confirm_visit(c['chosen_store'], c['code'])
+    assert seen[-2:] == ['PRAGMA synchronous=FULL', 'PRAGMA synchronous=NORMAL']   # 지급은 확정 기록
+    assert raw.execute('PRAGMA synchronous').fetchone()[0] == 1
+
+
+def test_citizen_fast_path_sets_cookie_once(client, hub):
+    demo_stores(hub)
+    hub.start_wave('ddp', people=5000)
+    from fastapi.testclient import TestClient
+    r = client.get('/api/offers?origin=ddp')
+    assert r.status_code == 200 and 'al_sid' in r.cookies
+    r2 = client.get('/api/me')
+    assert r2.status_code == 200 and r2.json()['offer']['offer_id'] == r.json()['offer_id']
+    assert 'al_sid' not in r2.cookies                                     # 이미 있으면 다시 안 만든다

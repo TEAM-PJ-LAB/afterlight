@@ -101,13 +101,6 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     async def store(x_store_token: str = Header('')):
         return hub.store_by_token(x_store_token)
 
-    def session(req: Request, res: Response) -> str:
-        sid = req.cookies.get(COOKIE)
-        if not sid or len(sid) > 64:
-            sid = secrets.token_urlsafe(16)
-            res.set_cookie(COOKIE, sid, max_age=86400, httponly=True, samesite='lax')
-        return sid
-
     # ---------- 공통 ----------
     @app.get('/api/health')
     def health():
@@ -121,26 +114,46 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
         return Response(buf.getvalue(), media_type='image/svg+xml')
 
     # ---------- 시민 ----------
+    # 시민 요청은 가장 많이 몰린다(100명 동시). 파이에서는 웹 프레임워크의 요청 처리(스레드 넘기기, 응답 JSON 변환)가
+    # 계산보다 훨씬 비싸서(저사양 실측: 허브 계산은 7%), 이 다섯 개는 이벤트 루프에서 바로 처리하고 JSON을 바로 보낸다.
+    # 디스크 확정 기록이 없는 짧은 작업이라 루프를 오래 막지 않는다(지급·회차 같은 확정 기록은 그대로 스레드).
+    def _sid(req: Request) -> tuple[str, bool]:
+        sid = req.cookies.get(COOKIE)
+        if not sid or len(sid) > 64:
+            return secrets.token_urlsafe(16), True
+        return sid, False
+
+    def _reply(content, sid: str, new: bool) -> JSONResponse:
+        r = JSONResponse(content)
+        if new:
+            r.set_cookie(COOKIE, sid, max_age=86400, httponly=True, samesite='lax')
+        return r
+
     @app.post('/api/session')
-    def new_session(sid: str = Depends(session)):
-        return {'session': 'ok'}
+    async def new_session(req: Request):
+        sid, new = _sid(req)
+        return _reply({'session': 'ok'}, sid, new)
 
     @app.get('/api/offers')
-    def get_offers(origin: str = Query(..., max_length=40), sid: str = Depends(session)):
-        return hub.offers(sid, origin)
+    async def get_offers(req: Request, origin: str = Query(..., max_length=40)):
+        sid, new = _sid(req)
+        return _reply(hub.offers(sid, origin), sid, new)
 
     @app.post('/api/offers/{oid}/choose')
-    def choose(oid: str, body: dict = Body(...), sid: str = Depends(session)):
-        return hub.choose(sid, oid, str(body.get('store_id', '')))
+    async def choose(oid: str, req: Request, body: dict = Body(...)):
+        sid, new = _sid(req)
+        return _reply(hub.choose(sid, oid, str(body.get('store_id', ''))), sid, new)
 
     @app.post('/api/offers/{oid}/cancel')
-    def cancel(oid: str, sid: str = Depends(session)):
-        return hub.cancel(sid, oid)
+    async def cancel(oid: str, req: Request):
+        sid, new = _sid(req)
+        return _reply(hub.cancel(sid, oid), sid, new)
 
     @app.get('/api/me')
-    def me(sid: str = Depends(session)):
+    async def me(req: Request):
+        sid, new = _sid(req)
         r = hub.con.execute('SELECT id FROM offers WHERE session=? ORDER BY created_at DESC LIMIT 1', (sid,)).fetchone()
-        return {'offer': hub.offer_view(r['id']) if r else None, 'wallet': hub.wallet(sid)}
+        return _reply({'offer': hub.offer_view(r['id']) if r else None, 'wallet': hub.wallet(sid)}, sid, new)
 
     # ---------- 사장님 ----------
     @app.get('/api/store/me')

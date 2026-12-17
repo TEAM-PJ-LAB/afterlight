@@ -1,4 +1,5 @@
-"""SQLite 저장소. WAL + synchronous=FULL: 전원이 빠져도 확정된 거래는 남는다."""
+"""SQLite 저장소. WAL. 기본은 synchronous=NORMAL이고, 지급·회차·가게 등록처럼 잃으면 안 되는 묶음은
+Hub.tx(durable=True)가 그 순간만 FULL로 확정 기록한다(WAL에서는 앞선 기록까지 함께 디스크로 간다)."""
 from __future__ import annotations
 
 import os
@@ -42,7 +43,7 @@ def connect(path: str) -> sqlite3.Connection:
     con = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
     con.row_factory = sqlite3.Row
     con.execute('PRAGMA journal_mode=WAL')
-    con.execute('PRAGMA synchronous=FULL')
+    con.execute('PRAGMA synchronous=NORMAL')        # 확정 기록은 Hub.tx(durable=True)
     con.execute('PRAGMA foreign_keys=ON')
     con.executescript(SCHEMA)
     if 'params' not in {r[1] for r in con.execute('PRAGMA table_info(waves)')}:

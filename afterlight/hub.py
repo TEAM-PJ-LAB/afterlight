@@ -122,16 +122,27 @@ class Hub:
         self.replay = None   # (실제 시작 시각, 녹화 시작 시각 'YYYY-MM-DD HH:MM', 배속)
 
     @contextmanager
-    def tx(self):
-        """한 묶음을 원자적으로 쓴다(자동 커밋 연결 위에 BEGIN IMMEDIATE). 잠금을 묶음 끝까지 쥔다."""
+    def tx(self, durable: bool = False):
+        """한 묶음을 원자적으로 쓴다(자동 커밋 연결 위에 BEGIN IMMEDIATE). 잠금을 묶음 끝까지 쥔다.
+
+        durable=True(지급·회차 배정·가게 등록·단말 연결): 디스크에 확정 기록(synchronous=FULL)한다. WAL에서는
+        이 확정 기록이 그 앞의 모든 기록까지 함께 디스크로 내보낸다. 나머지(추천 잡기·선택·테이블 +/−)는
+        보통 기록이라 SD 카드 확정 기록(10~30ms)을 기다리지 않는다. 전원이 갑자기 빠지면 마지막 몇 초의
+        잡기·선택만 사라질 수 있고(2분·15분 안에 저절로 풀리는 것), 확정된 지급은 잃지 않는다(PRD 저장 요구의 목적)."""
         with self.lock:
-            self.con.execute('BEGIN IMMEDIATE')
+            if durable:
+                self.con.execute('PRAGMA synchronous=FULL')
             try:
-                yield
-            except BaseException:
-                self.con.execute('ROLLBACK')
-                raise
-            self.con.execute('COMMIT')
+                self.con.execute('BEGIN IMMEDIATE')
+                try:
+                    yield
+                except BaseException:
+                    self.con.execute('ROLLBACK')
+                    raise
+                self.con.execute('COMMIT')
+            finally:
+                if durable:
+                    self.con.execute('PRAGMA synchronous=NORMAL')
 
     # ---------- 적재 ----------
     def _load_areas(self) -> dict:
@@ -300,7 +311,7 @@ class Hub:
         self.con.execute('CREATE TABLE IF NOT EXISTS diag(k TEXT PRIMARY KEY, v REAL)')
         t = time.perf_counter()
         for _ in range(3):
-            with self.tx():
+            with self.tx(durable=True):
                 self.con.execute("INSERT OR REPLACE INTO diag VALUES('disk', ?)", (time.time(),))
         ms = (time.perf_counter() - t) / 3 * 1000
         self._disk_cache = (time.monotonic(), ms)
@@ -367,7 +378,7 @@ class Hub:
                 raise HubError(404, 'unknown_store', '모르는 가게')
             token = secrets.token_urlsafe(12)
             used = min(max(0, used if used is not None else (r['used_tables'] or 0)), total)
-            with self.tx():
+            with self.tx(durable=True):
                 self.con.execute('UPDATE stores SET participating=?, open_from=?, open_to=?, total_tables=?, '
                                  'used_tables=?, used_at=?, demo_used=?, token_hash=?, display_name=? WHERE id=?',
                                  (int(participating), open_from, open_to, total, used, self.now(), used,
@@ -423,7 +434,7 @@ class Hub:
             if not self.con.execute('SELECT 1 FROM stores WHERE id=?', (store_id,)).fetchone():
                 raise HubError(404, 'unknown_store', '모르는 가게')
             token = token or secrets.token_urlsafe(16)
-            with self.tx():
+            with self.tx(durable=True):
                 self.con.execute('INSERT INTO devices(id, token_hash, store_id) VALUES(?,?,?) '
                                  'ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, '
                                  'store_id=excluded.store_id, last_seq=-1', (device_id, _h(token), store_id))
@@ -568,6 +579,7 @@ class Hub:
             raise HubError(422, 'bad_people', f'퇴장 인원이 너무 큼({self.cfg.max_people:,}명 이하). 0을 하나 더 쳤는지 확인')
         if not self.time_ok():
             raise HubError(409, 'clock_not_set', '서버 시계가 맞지 않아 회차를 열 수 없음')
+        t_start = time.perf_counter()                     # 효과 기준 시간 상한은 회차 전체 시간으로 센다
         with self.lock:
             self.expire()
             now = self.now()
@@ -610,7 +622,8 @@ class Hub:
                 # 효과 기준: 보상 1원이 매출 min_return원 이상을 되찾지 못하는 배정은 빼고, 넘는 배정은 더한다
                 plan2, unmet2, improve = E.improve_plan(plan2, unmet2, org, P, free, avail, cost2,
                                                         self.cfg.group * self.cfg.ticket, self.cfg.min_return, lf,
-                                                        time_budget=self.cfg.opt_time_s)
+                                                        time_budget=max(0.05, self.cfg.opt_time_s
+                                                                        - (time.perf_counter() - t_start)))
             if on and improve and plan2.sum() == 0:
                 # 효과 기준이 배정을 모두 뺐다 = 이 회차는 보상을 줘도 이득이 없다. 보상 끈 회차로 저장해
                 # 손님에게 자연 선택 3곳(보상 0원)을 보여 준다(보상은 켰는데 추천이 비는 일을 막음)
@@ -639,7 +652,7 @@ class Hub:
             extra['loss_model'] = self.cfg.loss_model
             if improve:
                 extra['improve'] = improve | {'min_return': self.cfg.min_return}
-            with self.tx():
+            with self.tx(durable=True):
                 cur = self.con.execute(
                     'INSERT INTO waves(area, origin, started_at, people, teams, comply, reward_on, loss_none, '
                     'loss_with, unmet, planned_cost, params, extra) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -868,7 +881,7 @@ class Hub:
                 raise HubError(409, 'wrong_store', '다른 가게를 고른 코드')
             now = self.now()
             amount = o['reward'] if result == 'seated' else 0
-            with self.tx():
+            with self.tx(durable=True):
                 self.con.execute('UPDATE offers SET status=?, done_at=? WHERE id=?',
                                  ('visited' if result == 'seated' else 'full', now, o['id']))
                 if self.booth and o['reward_on'] and o['held_store']:

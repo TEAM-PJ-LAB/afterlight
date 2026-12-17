@@ -113,10 +113,17 @@ def test_e4_hub_effective_multi_and_stochastic(hub):
 def test_e5_time_budget(hub):
     demo_stores(hub, n=5, total=10, used=8, dist=650)
     hub.set_params({'virtual_part': 0.2, 'alloc_mode': 'effective'})
-    hub.cfg.opt_time_s = 1e-6
+    hub.cfg.opt_time_s = 1e-6                       # 허브는 최소 0.05초를 준다(회차 전체 시간 기준)
     w = hub.start_wave('ddp', people=3000)
     imp = w['extra']['improve']
-    assert imp['timed_out'] and imp['net_end'] >= imp['net_start'] - 1e-6
+    assert imp['net_end'] >= imp['net_start'] - 1e-6
+    # 엔진에 아주 작은 시간을 주면 상한에 걸리고, 그래도 시작 배정보다 나빠지지 않는다
+    rng, n_o, n, d, P, est, cost = mk(77, n_o=2, n=300)
+    dem = np.array([300, 200]); com = dem // 2; org = dem - com
+    m = E.plan_wave_multi(dem, com, mk.size, est, d, np.ones(n, bool), E.Params(thr=-1.0))
+    avail = E.capacity_multi(est, org, P, np.ones(n, bool), 0.7)
+    pl, um, info = E.improve_plan(m.plan, m.unmet, org, P, est, avail, cost, GT, 1.1, time_budget=1e-9)
+    assert info['timed_out'] and info['net_end'] >= info['net_start'] - 1e-6
 
 
 def test_e5_bad_param(hub):

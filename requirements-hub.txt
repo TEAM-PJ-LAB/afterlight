@@ -1,5 +1,5 @@
 # 라즈베리파이 허브에 설치하는 것(deploy/install.sh). 노트북 도구·테스트는 requirements.txt
 fastapi>=0.110
-uvicorn>=0.29
+uvicorn[standard]>=0.29          # uvloop·httptools: 파이에서 요청 처리가 빨라진다(저사양 실측)
 numpy>=1.26
 segno>=1.6
