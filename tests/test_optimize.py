@@ -360,3 +360,40 @@ def test_o9_loss_model_switch(hub):
     assert b['loss_none'] == pytest.approx(b['extra']['tries']['2s']['loss_none'])
     with pytest.raises(HubError):
         hub.set_params({'loss_model': 'magic'})
+
+
+# ---------- 퍼징으로 찾은 것 ----------
+@pytest.mark.parametrize('seed', range(60))
+def test_fuzz_min_cost_flow_large_costs_no_cycle(seed):
+    """단가가 클 때(1m당 100원, 시작 0m, 상한 10만 원) 실수 반올림 오차로 경로가 꼬이던 문제(정수 비용으로 수정)."""
+    linprog = pytest.importorskip('scipy.optimize').linprog
+    rng = np.random.default_rng(31000 + seed)
+    n_o, n = int(rng.integers(2, 4)), int(rng.integers(20, 300))
+    d = rng.uniform(0, 1700, (n_o, n))
+    p = E.Params(k=100.0, d0=0.0, cap=100000.0)
+    c = np.vstack([E.reward_cost(d[i], p) for i in range(n_o)])
+    avail = rng.integers(0, 4, n)
+    need = rng.integers(0, int(avail.sum()), n_o)
+    plan, unmet = E.min_cost_assign(need, avail, c, d)
+    flow = min(int(need.sum()), int(avail.sum()))
+    assert plan.sum() == flow and (plan.sum(0) <= avail).all()
+    if flow:
+        A_ub = [np.kron(np.eye(n_o)[i], np.ones(n)) for i in range(n_o)] + [np.kron(np.ones(n_o), np.eye(n)[j]) for j in range(n)]
+        res = linprog(c.ravel(), A_ub=A_ub, b_ub=list(need) + list(avail), A_eq=[np.ones(n_o * n)], b_eq=[flow],
+                      bounds=(0, None), method='highs')
+        assert float((plan * c).sum()) == pytest.approx(res.fun, rel=1e-6, abs=1.0)   # 0.01원 정수화 오차 안
+
+
+def test_fuzz_stochastic_huge_demand_fast_and_same():
+    """퇴장 인원이 아주 커도 확률표를 빈 테이블 수까지만 만든다(값은 같고 빠르다)."""
+    import time
+    rng = np.random.default_rng(5)
+    n = 1896
+    p = E.natural_probs(rng.integers(2, 30, n).astype(float), rng.uniform(0, 1700, n), P)
+    est = rng.integers(0, 12, n)
+    t = time.perf_counter()
+    v = E.predict_loss_stochastic(100000, p, est)
+    assert time.perf_counter() - t < 0.2
+    # 먼 가게는 수요가 아주 커도 고르는 손님이 적어 자리가 남으므로 이탈 ≥ 수요 − 전체 자리. PRD 식 이상, 수요 이하
+    assert 100000 - est.sum() - 1e-6 <= v <= 100000
+    assert v >= E.predict_loss(100000, p, est) - 1e-6

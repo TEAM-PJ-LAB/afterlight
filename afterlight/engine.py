@@ -107,13 +107,15 @@ def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray) -> f
         return 0.0
     lam = D * pU
     cmax = int(est.max()) if len(est) else 0
-    kmax = int(max(cmax, np.max(lam) + 12 * math.sqrt(np.max(lam) + 1) + 12))
+    # 필요한 확률은 k < c_j(빈 테이블 수)까지뿐이다(그 위는 '다 참' 하나로 묶인다). 표를 c_max까지만 만든다:
+    # 퇴장 인원이 커도(λ가 커도) 계산량이 늘지 않는다.
+    kmax = max(cmax, 1)
     pmf = _pois_logpmf_table(lam, kmax)
     over = lam - _e_min(pmf, lam, est)
     EO = float(over.sum())
     mu = EO * pU
     # E[min(Y, r)] for r = 0..cmax, 가게마다
-    pmfY = _pois_logpmf_table(mu, max(cmax, int(np.max(mu) + 12 * math.sqrt(np.max(mu) + 1) + 12)))
+    pmfY = _pois_logpmf_table(mu, kmax)
     survY = np.clip(1.0 - np.cumsum(pmfY, axis=1), 0.0, 1.0)[:, :cmax + 1]
     eminY = np.concatenate([np.zeros((len(est), 1)), np.cumsum(survY, axis=1)[:, :cmax]], axis=1)   # r=0..cmax
     # R_j = c_j − x (x < c_j), 0 (x ≥ c_j). 가게마다 돌지 않고 (가게 × x) 표 한 번으로 계산
@@ -224,17 +226,20 @@ def min_cost_assign(need: np.ndarray, avail: np.ndarray, cost: np.ndarray, d: np
         out[:, live] = sub
         return out, left
     n_o, n_s = cost.shape
-    w = np.asarray(cost, float) + np.asarray(d, float) * 1e-6
+    # 정수 비용: 단가(0.01원 단위) × 10⁶ + 거리(0.1m 단위). 실수로 계산하면 단가가 클 때(예: 1m당 100원)
+    # 10⁻¹¹ 크기의 반올림 오차가 쌓여 가짜 음의 순환이 생기고 경로가 꼬였다(퍼징으로 발견). 정수면 정확하다.
+    w = (np.round(np.asarray(cost, float) * 100).astype(np.int64) * 1_000_000
+         + np.round(np.asarray(d, float) * 10).astype(np.int64))
     plan = np.zeros((n_o, n_s), dtype=int)
     need = np.asarray(need, dtype=int).copy()
     cap = np.asarray(avail, dtype=int).copy()
-    INF = float('inf')
+    INF = np.int64(2 ** 62)
     for _ in range(4 * (n_o + n_s) + 10):
         if need.sum() <= 0 or cap.sum() <= 0:
             break
-        dO = np.where(need > 0, 0.0, INF)
+        dO = np.where(need > 0, np.int64(0), INF).astype(np.int64)
         pO = np.full(n_o, -1)                 # -1: 출발점(남은 수요)에서 바로, j: 가게 j에서 되돌림으로 옴
-        dJ = np.full(n_s, INF)
+        dJ = np.full(n_s, INF, dtype=np.int64)
         pJ = np.full(n_s, -1)                 # 이 가게에 온 출발 지점
         for _pass in range(n_o + 2):          # 경로는 출발 지점을 많아야 n_o번 지난다
             changed = False
@@ -242,16 +247,16 @@ def min_cost_assign(need: np.ndarray, avail: np.ndarray, cost: np.ndarray, d: np
                 if dO[i] == INF:
                     continue
                 cand = dO[i] + w[i]
-                m = cand < dJ - 1e-12
+                m = cand < dJ
                 if m.any():
                     dJ[m] = cand[m]; pJ[m] = i; changed = True
             for i in range(n_o):
                 js = np.flatnonzero(plan[i] > 0)
                 if len(js) == 0:
                     continue
-                cand = dJ[js] - w[i, js]
+                cand = np.where(dJ[js] >= INF, INF, dJ[js] - w[i, js])
                 k = int(np.argmin(cand))
-                if cand[k] < dO[i] - 1e-12:
+                if cand[k] < dO[i]:
                     dO[i] = cand[k]; pO[i] = js[k]; changed = True
             if not changed:
                 break
