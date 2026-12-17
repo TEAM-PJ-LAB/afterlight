@@ -1,0 +1,75 @@
+"""설정. 값은 환경변수 AFTERLIGHT_<이름>으로 덮어쓴다 (예: AFTERLIGHT_ALPHA=0.25).
+
+가정값(assumption)은 PRD '파라미터' 표와 같다. 근거가 없는 값은 주석에 '가정'이라 적었다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+from dataclasses import dataclass, field, fields
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@dataclass
+class Settings:
+    data_dir: str = os.path.join(ROOT, 'data')
+    db_path: str = os.path.join(ROOT, 'data', 'afterlight.db')
+    rec_dir: str = os.path.join(ROOT, 'data', 'rec')
+    backup_dir: str = ''                 # 회차마다 DB를 복사할 곳(USB 메모리). 비우면 안 한다
+    public_url: str = ''                 # QR에 넣을 고정 공개 주소(터널). 비우면 요청 주소를 쓴다
+    admin_token: str = ''                # 비우면 data/secrets.json에 만들어 둔다
+
+    # 엔진 (sim2.py와 같은 값)
+    lam: float = 250.0
+    k: float = 5.0
+    d0: float = 300.0
+    cap: float = 5000.0
+    max_fill: float = 0.7
+    thr: float = 0.01
+    walk: float = 1.3
+
+    # 가게 추정 (sim2.py와 같은 값)
+    seat_per_m2: float = 0.4
+    seat_min: int = 6
+    seat_max: int = 120
+    occ: float = 0.6                     # 입력 없는 가게의 기존 손님 점유율
+    seats_per_table: int = 4             # 가정
+    input_ttl_s: int = 900               # 사장님 입력 유효 15분 (가정)
+
+    # 수요
+    group: float = 2.0                   # 평균 일행 g (가정, 성수 사장님 답으로 고친다)
+    comply: float = 0.5                  # 안내 수락률 (가정)
+    alpha: float = 0.3                   # 퇴장 인원 중 근처에서 먹고 갈 비율 (가정, 근거 수치 없음)
+    ticket: float = 34671 / 2            # 1인 객단가(원), 기획안
+
+    # 운영
+    hold_s: int = 120                    # 추천 1순위 임시 잡기
+    code_ttl_s: int = 900                # 코드 유효 15분
+    far_m: float = 500.0                 # 분산률 기준 거리
+    rate_per_10s: int = 60               # IP당 공개 요청 한도
+    collector_url: str = 'http://openapi.seoul.go.kr:8088/{key}/json/citydata_ppltn/1/5/{place}'
+    seoul_key: str = ''
+    collect_every_s: int = 300
+
+    def __post_init__(self):
+        for f in fields(self):
+            v = os.environ.get('AFTERLIGHT_' + f.name.upper())
+            if v is not None:
+                setattr(self, f.name, type(getattr(self, f.name))(v))
+        if not self.seoul_key:
+            self.seoul_key = os.environ.get('SEOUL_API_KEY', '')
+        if not self.admin_token:
+            self.admin_token = self._secret('admin_token')
+
+    def _secret(self, name: str) -> str:
+        path = os.path.join(self.data_dir, 'secrets.json')
+        os.makedirs(self.data_dir, exist_ok=True)
+        s = json.load(open(path)) if os.path.exists(path) else {}
+        if name not in s:
+            s[name] = secrets.token_urlsafe(18)
+            with open(path, 'w') as f:
+                json.dump(s, f)
+            os.chmod(path, 0o600)
+        return s[name]

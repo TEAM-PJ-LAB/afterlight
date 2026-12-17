@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+data/afterlight.db*
+data/secrets.json
+data/rec/
+data/raw/*.csv
+!data/raw/.keep
+.venv/

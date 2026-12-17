@@ -55,10 +55,23 @@ def predict_loss(demand: float, pU: np.ndarray, est: np.ndarray) -> float:
     return float(over1 - s2.sum())
 
 
-def capacity(est: np.ndarray, org: int, pU: np.ndarray, part: np.ndarray, max_fill: float):
-    """(avail, reserve). reserve_j = min(est_j, ⌈org·p_j⌉), avail_j = ⌊(est_j − reserve_j)·φ⌋ (참여 가게만)."""
-    reserve = np.minimum(est, np.ceil(org * pU).astype(int))
-    avail = np.where(part, np.floor((est - reserve) * max_fill).astype(int), 0)
+def capacity(est: np.ndarray, org: int, pU: np.ndarray, part: np.ndarray, max_fill: float,
+             rounding: str = 'sim2'):
+    """(avail, reserve).
+
+    sim2(좌석 단위): reserve_j = min(est_j, ⌈org·p_j⌉), avail_j = ⌊(est_j − reserve_j)·φ⌋.
+    nearest(테이블 단위): 둘 다 반올림. 빈 테이블이 1~3개인 가게에서 올림·내림을 겹치면
+    배정이 늘 0이 되므로(예: 빈 테이블 2개 → 예약 1, ⌊1×0.7⌋=0) 테이블 단위에서는 반올림한다.
+    """
+    if rounding == 'sim2':
+        reserve = np.minimum(est, np.ceil(org * pU).astype(int))
+        cap = np.floor((est - reserve) * max_fill)
+    elif rounding == 'nearest':
+        reserve = np.minimum(est, np.floor(org * pU + 0.5).astype(int))
+        cap = np.floor((est - reserve) * max_fill + 0.5)
+    else:
+        raise ValueError(rounding)
+    avail = np.where(part, cap.astype(int), 0)
     return np.maximum(avail, 0), reserve
 
 
@@ -91,7 +104,7 @@ class WavePlan:
 
 def plan_wave(demand: int, comply: int, size: np.ndarray, est: np.ndarray, d: np.ndarray,
               part: np.ndarray, p: Params, cost: np.ndarray | None = None,
-              order: np.ndarray | None = None) -> WavePlan:
+              order: np.ndarray | None = None, rounding: str = 'sim2') -> WavePlan:
     """한 회차의 결정. est는 가게별 빈 자리(정수), part는 안내 가능 가게(참여·영업 중)."""
     est = np.asarray(est, dtype=int)
     cost = reward_cost(d, p) if cost is None else cost
@@ -102,7 +115,7 @@ def plan_wave(demand: int, comply: int, size: np.ndarray, est: np.ndarray, d: np
     if demand <= 0 or loss_none < p.thr * demand:
         return WavePlan(demand, comply, loss_none, False, np.zeros(len(est), int), comply, cost,
                         loss_with=loss_none, reserve=np.zeros(len(est), int))
-    avail, reserve = capacity(est, org, pU, part, p.max_fill)
+    avail, reserve = capacity(est, org, pU, part, p.max_fill, rounding)
     plan, unmet = assign(comply, avail, order)
     loss_with = predict_loss(org + unmet, pU, est - plan)
     return WavePlan(demand, comply, loss_none, True, plan, unmet, cost, loss_with=loss_with, reserve=reserve)

@@ -1,0 +1,171 @@
+"""검증 T3(API 계약)·T4(코드 경합)·T5(끝에서 끝, S2)."""
+import threading
+
+from fastapi.testclient import TestClient
+
+from conftest import ADMIN, demo_stores
+
+H = {'X-Admin-Token': ADMIN}
+
+
+def start(client, people=6000):
+    r = client.post('/api/admin/waves', json={'area': 'ddp', 'people': people}, headers=H)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def new_citizen(client):
+    return TestClient(client.app, cookies={})
+
+
+# ---------- T3 ----------
+def test_t3_health_and_auth(client, hub):
+    assert client.get('/api/health').json()['ok']
+    assert client.post('/api/admin/waves', json={'area': 'ddp', 'people': 10}).status_code == 401
+    assert client.post('/api/admin/waves', json={'area': 'ddp', 'people': 10},
+                       headers={'X-Admin-Token': 'x'}).status_code == 401
+    assert client.get('/api/store/me').status_code == 401
+    assert client.get('/api/store/me', headers={'X-Store-Token': 'nope'}).status_code == 401
+    assert client.get('/api/device/state', params={'device_id': 'esp32-01'},
+                      headers={'X-Device-Token': 'nope'}).status_code == 401
+
+
+def test_t3_tables_rules(client, hub):
+    a = hub.areas['ddp']
+    sid = a.ids[0]
+    r = client.post(f'/api/admin/stores/{sid}/tables', json={'delta': 1}, headers=H)
+    assert r.status_code == 409 and r.json()['error'] == 'not_registered'
+    tok = client.post(f'/api/admin/stores/{sid}/register', json={'total': 10, 'used': 3}, headers=H).json()['token']
+    S = {'X-Store-Token': tok}
+    assert client.post('/api/store/tables', json={'used': 11}, headers=S).status_code == 422
+    assert client.post('/api/store/tables', json={'used': 'x'}, headers=S).status_code == 422
+    assert client.post('/api/store/tables', json={'delta': -5}, headers=S).json()['used'] == 0
+    assert client.post('/api/store/tables', json={'used': 10}, headers=S).json()['free'] == 0
+    me = client.get('/api/store/me', headers=S).json()
+    assert me['total'] == 10 and me['used'] == 10
+
+
+def test_t3_device_seq_dedup(client, hub):
+    sid, _ = demo_stores(hub, n=1, used=4)[0]
+    tok = client.post('/api/admin/devices', json={'device_id': 'esp32-01', 'store_id': sid}, headers=H).json()['token']
+    D = {'X-Device-Token': tok}
+    r1 = client.post('/api/device/tables', json={'device_id': 'esp32-01', 'delta': 1, 'seq': 1}, headers=D).json()
+    r2 = client.post('/api/device/tables', json={'device_id': 'esp32-01', 'delta': 1, 'seq': 1}, headers=D).json()
+    r3 = client.post('/api/device/tables', json={'device_id': 'esp32-01', 'delta': -1, 'seq': 2}, headers=D).json()
+    assert (r1['used'], r1['duplicate']) == (5, False)
+    assert (r2['used'], r2['duplicate']) == (5, True)
+    assert r3['used'] == 4
+    assert client.post('/api/device/tables', json={'device_id': 'esp32-01', 'delta': 3, 'seq': 3},
+                       headers=D).status_code == 422
+    st = client.get('/api/device/state', params={'device_id': 'esp32-01'}, headers=D).json()
+    assert st['total'] == 10 and st['used'] == 4
+
+
+def test_t3_offer_codes(client, hub, clock):
+    stores = demo_stores(hub)
+    start(client)
+    c = new_citizen(client)
+    assert c.get('/api/offers', params={'origin': 'nowhere'}).status_code == 404
+    o = c.get('/api/offers', params={'origin': 'ddp'}).json()
+    assert o['status'] == 'offered' and o['reward_on'] and 1 <= len(o['stores']) <= 3
+    assert c.post(f"/api/offers/{o['offer_id']}/choose", json={'store_id': 'zzz'}).status_code == 422
+    pick = o['stores'][0]['store_id']
+    ch = c.post(f"/api/offers/{o['offer_id']}/choose", json={'store_id': pick}).json()
+    assert ch['status'] == 'chosen' and len(ch['code']) == 6
+    tok = dict(stores)[pick]
+    other = next(t for s, t in stores if s != pick)
+    S = {'X-Store-Token': tok}
+    assert client.post('/api/store/visits', json={'code': ch['code']},
+                       headers={'X-Store-Token': other}).json()['error'] == 'wrong_store'
+    v = client.post('/api/store/visits', json={'code': ch['code']}, headers=S)
+    assert v.status_code == 200 and v.json()['reward'] == ch['reward'] > 0
+    again = client.post('/api/store/visits', json={'code': ch['code']}, headers=S)
+    assert again.status_code == 409 and again.json()['error'] == 'already_used'
+    assert c.get('/api/me').json()['wallet']['balance'] == ch['reward']
+    # 만료
+    c2 = new_citizen(client)
+    o2 = c2.get('/api/offers', params={'origin': 'ddp'}).json()
+    ch2 = c2.post(f"/api/offers/{o2['offer_id']}/choose", json={'store_id': o2['stores'][0]['store_id']}).json()
+    clock.t += hub.cfg.code_ttl_s + 1
+    r = client.post('/api/store/visits', json={'code': ch2['code']},
+                    headers={'X-Store-Token': dict(stores)[o2['stores'][0]['store_id']]})
+    assert r.status_code == 409 and r.json()['error'] == 'expired'
+
+
+def test_t3_holds_never_exceed_plan(client, hub, clock):
+    demo_stores(hub, n=5, used=7)
+    w = start(client)
+    planned = {x['store_id']: x['planned'] for x in w['alloc']}
+    assert planned, '배정이 비었다'
+    firsts = {}
+    for _ in range(sum(planned.values()) + 3):
+        o = new_citizen(client).get('/api/offers', params={'origin': 'ddp'}).json()
+        if o['status'] == 'offered':
+            f = o['stores'][0]['store_id']
+            firsts[f] = firsts.get(f, 0) + 1
+    assert all(firsts[s] <= planned[s] for s in firsts)
+    assert sum(firsts.values()) == sum(planned.values())
+    # 2분 지나면 잡아 둔 자리가 풀린다
+    clock.t += hub.cfg.hold_s + 1
+    hub.expire()
+    rem = {r['store_id']: r['remaining'] for r in hub.con.execute('SELECT * FROM alloc')}
+    assert rem == planned
+
+
+# ---------- T4 ----------
+def test_t4_code_race_pays_once(client, hub):
+    stores = demo_stores(hub)
+    start(client)
+    c = new_citizen(client)
+    o = c.get('/api/offers', params={'origin': 'ddp'}).json()
+    pick = o['stores'][0]['store_id']
+    code = c.post(f"/api/offers/{o['offer_id']}/choose", json={'store_id': pick}).json()['code']
+    S = {'X-Store-Token': dict(stores)[pick]}
+    res = []
+
+    def hit():
+        res.append(client.post('/api/store/visits', json={'code': code}, headers=S).status_code)
+    th = [threading.Thread(target=hit) for _ in range(8)]
+    [t.start() for t in th]
+    [t.join() for t in th]
+    assert sorted(res) == [200] + [409] * 7
+    assert hub.con.execute('SELECT COUNT(*) FROM ledger').fetchone()[0] == 1
+
+
+# ---------- T5 ----------
+def test_t5_end_to_end_s2(client, hub):
+    stores = dict(demo_stores(hub, n=5, used=7))
+    w = start(client)
+    assert w['reward_on'] and w['alloc']
+    judges = [new_citizen(client) for _ in range(5)]
+    paid = 0
+    for j in judges:
+        o = j.get('/api/offers', params={'origin': 'ddp'}).json()
+        if o['status'] != 'offered':
+            continue
+        pick = o['stores'][0]['store_id']
+        ch = j.post(f"/api/offers/{o['offer_id']}/choose", json={'store_id': pick}).json()
+        v = client.post('/api/store/visits', json={'code': ch['code']}, headers={'X-Store-Token': stores[pick]}).json()
+        paid += v['reward']
+    k = client.get('/api/board/state', params={'area': 'ddp'}).json()['kpi']
+    assert k['visits'] >= 1 and k['reward_paid'] == paid
+    assert client.get('/api/board/stores', params={'area': 'ddp'}).json()['stores']
+    assert client.get('/c').status_code == client.get('/board').status_code == 200
+    assert client.get('/api/qr.svg', params={'d': 'https://example.org/c?o=ddp'}).text.startswith('<?xml')
+
+
+def test_quiet_wave_recommends_without_reward(client, hub):
+    demo_stores(hub, used=2)
+    w = start(client, people=20)
+    assert not w['reward_on'] and not w['alloc']
+    o = new_citizen(client).get('/api/offers', params={'origin': 'ddp'}).json()
+    assert o['status'] == 'offered' and not o['reward_on'] and all(s['reward'] == 0 for s in o['stores'])
+
+
+def test_reset_demo(client, hub):
+    stores = demo_stores(hub, used=7)
+    start(client)
+    client.post('/api/store/tables', json={'used': 10}, headers={'X-Store-Token': stores[0][1]})
+    assert client.post('/api/admin/reset', headers=H).json()['ok']
+    assert hub.con.execute('SELECT COUNT(*) FROM waves').fetchone()[0] == 0
+    assert hub.con.execute('SELECT used_tables FROM stores WHERE id=?', (stores[0][0],)).fetchone()[0] == 7

@@ -1,0 +1,64 @@
+"""SQLite 저장소. WAL + synchronous=FULL: 전원이 빠져도 확정된 거래는 남는다."""
+from __future__ import annotations
+
+import os
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS stores(
+  id TEXT PRIMARY KEY, area TEXT NOT NULL, participating INTEGER NOT NULL DEFAULT 0,
+  open_from TEXT, open_to TEXT, total_tables INTEGER, used_tables INTEGER, used_at REAL,
+  demo_used INTEGER, token_hash TEXT UNIQUE, display_name TEXT);
+CREATE TABLE IF NOT EXISTS devices(
+  id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, store_id TEXT NOT NULL REFERENCES stores(id),
+  last_seq INTEGER NOT NULL DEFAULT -1, seen_at REAL);
+CREATE TABLE IF NOT EXISTS waves(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, area TEXT NOT NULL, origin TEXT NOT NULL, started_at REAL,
+  people INTEGER, teams INTEGER, comply INTEGER, reward_on INTEGER, loss_none REAL, loss_with REAL,
+  unmet INTEGER, planned_cost REAL, closed_at REAL);
+CREATE TABLE IF NOT EXISTS alloc(
+  wave_id INTEGER NOT NULL, store_id TEXT NOT NULL, planned INTEGER NOT NULL, remaining INTEGER NOT NULL,
+  cost REAL NOT NULL, dist REAL NOT NULL, PRIMARY KEY(wave_id, store_id));
+CREATE TABLE IF NOT EXISTS offers(
+  id TEXT PRIMARY KEY, session TEXT NOT NULL, wave_id INTEGER, area TEXT NOT NULL, origin TEXT NOT NULL,
+  stores TEXT NOT NULL, reward_on INTEGER NOT NULL, held_store TEXT, hold_until REAL, chosen_store TEXT,
+  code TEXT, code_until REAL, status TEXT NOT NULL, reward REAL NOT NULL DEFAULT 0, created_at REAL, done_at REAL);
+CREATE UNIQUE INDEX IF NOT EXISTS offers_live_code ON offers(code) WHERE status = 'chosen';
+CREATE INDEX IF NOT EXISTS offers_session ON offers(session, status);
+CREATE INDEX IF NOT EXISTS offers_wave ON offers(wave_id, status);
+CREATE TABLE IF NOT EXISTS ledger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, offer_id TEXT NOT NULL UNIQUE,
+  store_id TEXT NOT NULL, wave_id INTEGER, amount REAL NOT NULL, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, type TEXT NOT NULL, area TEXT, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS population(
+  place TEXT NOT NULL, ppltn_time TEXT NOT NULL, ts REAL NOT NULL, pmin INTEGER, pmax INTEGER,
+  congest TEXT, fcst TEXT, PRIMARY KEY(place, ppltn_time));
+"""
+
+
+def connect(path: str) -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    con = sqlite3.connect(path, check_same_thread=False, isolation_level=None, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute('PRAGMA journal_mode=WAL')
+    con.execute('PRAGMA synchronous=FULL')
+    con.execute('PRAGMA foreign_keys=ON')
+    con.executescript(SCHEMA)
+    return con
+
+
+def backup(con: sqlite3.Connection, dest_dir: str, name: str) -> str | None:
+    """회차마다 USB 메모리 등으로 통째 복사. 실패해도 서비스는 계속한다."""
+    if not dest_dir:
+        return None
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+        path = os.path.join(dest_dir, name)
+        dst = sqlite3.connect(path)
+        with dst:
+            con.backup(dst)
+        dst.close()
+        return path
+    except Exception:  # noqa: BLE001
+        return None

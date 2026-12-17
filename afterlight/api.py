@@ -1,0 +1,290 @@
+"""허브 HTTP 서버 (FastAPI). 화면 3개, 가게 단말, 운영자가 모두 이 API 하나를 쓴다.
+
+    uvicorn afterlight.api:app --host 0.0.0.0 --port 8000
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import secrets
+import time
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+
+from fastapi import Body, Depends, FastAPI, Header, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import Settings
+from .hub import Hub, HubError
+
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')
+COOKIE = 'al_sid'
+
+
+class Broker:
+    """SSE 구독자에게 이벤트를 나눠 준다. 느린 구독자는 넘치는 이벤트를 버린다."""
+
+    def __init__(self):
+        self.subs: set[asyncio.Queue] = set()
+
+    def publish(self, type_: str, area: str | None, payload: dict):
+        msg = json.dumps({'type': type_, 'area': area, 'data': payload, 'ts': time.time()}, ensure_ascii=False)
+        for q in list(self.subs):
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass
+
+
+def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
+    cfg = cfg or Settings()
+    hub = hub or Hub(cfg)
+    broker = Broker()
+    hub.sinks.append(broker.publish)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async def loop():
+            while True:
+                await asyncio.sleep(5)
+                try:
+                    if hub.expire():
+                        broker.publish('expire', None, {})
+                except Exception:  # noqa: BLE001
+                    pass
+        task = asyncio.create_task(loop())
+        yield
+        task.cancel()
+
+    app = FastAPI(title='AFTERLIGHT hub', docs_url='/api/docs', openapi_url='/api/openapi.json', lifespan=lifespan)
+    app.state.hub, app.state.cfg, app.state.broker = hub, cfg, broker
+    hits: dict[str, deque] = defaultdict(deque)
+
+    @app.exception_handler(HubError)
+    async def _hub_error(_req: Request, e: HubError):
+        return JSONResponse({'error': e.code, 'message': e.msg}, status_code=e.status)
+
+    @app.middleware('http')
+    async def _limit(req: Request, call_next):
+        p = req.url.path
+        if p.startswith('/api/offers') or p == '/api/session':
+            ip = req.headers.get('cf-connecting-ip') or req.headers.get('x-forwarded-for', '').split(',')[0].strip() \
+                or (req.client.host if req.client else '?')
+            q, now = hits[ip], time.monotonic()
+            while q and now - q[0] > 10:
+                q.popleft()
+            if len(q) >= cfg.rate_per_10s:
+                return JSONResponse({'error': 'rate_limited', 'message': '잠시 후 다시 시도'}, status_code=429)
+            q.append(now)
+        return await call_next(req)
+
+    # ---------- 인증 ----------
+    def admin(x_admin_token: str = Header(''), k: str = Query('')):
+        if not secrets.compare_digest(x_admin_token or k, cfg.admin_token):
+            raise HubError(401, 'bad_admin_token', '운영자 토큰이 맞지 않음')
+
+    def store(x_store_token: str = Header('')):
+        return hub.store_by_token(x_store_token)
+
+    def session(req: Request, res: Response) -> str:
+        sid = req.cookies.get(COOKIE)
+        if not sid or len(sid) > 64:
+            sid = secrets.token_urlsafe(16)
+            res.set_cookie(COOKIE, sid, max_age=86400, httponly=True, samesite='lax')
+        return sid
+
+    # ---------- 공통 ----------
+    @app.get('/api/health')
+    def health():
+        return hub.health()
+
+    @app.get('/api/qr.svg')
+    def qr(d: str = Query(..., max_length=300)):
+        import segno
+        buf = io.BytesIO()
+        segno.make(d, error='m').save(buf, kind='svg', scale=8, border=2, dark='#0b1020')
+        return Response(buf.getvalue(), media_type='image/svg+xml')
+
+    # ---------- 시민 ----------
+    @app.post('/api/session')
+    def new_session(sid: str = Depends(session)):
+        return {'session': 'ok'}
+
+    @app.get('/api/offers')
+    def get_offers(origin: str = Query(..., max_length=40), sid: str = Depends(session)):
+        return hub.offers(sid, origin)
+
+    @app.post('/api/offers/{oid}/choose')
+    def choose(oid: str, body: dict = Body(...), sid: str = Depends(session)):
+        return hub.choose(sid, oid, str(body.get('store_id', '')))
+
+    @app.post('/api/offers/{oid}/cancel')
+    def cancel(oid: str, sid: str = Depends(session)):
+        return hub.cancel(sid, oid)
+
+    @app.get('/api/me')
+    def me(sid: str = Depends(session)):
+        r = hub.con.execute('SELECT id FROM offers WHERE session=? ORDER BY created_at DESC LIMIT 1', (sid,)).fetchone()
+        return {'offer': hub.offer_view(r['id']) if r else None, 'wallet': hub.wallet(sid)}
+
+    # ---------- 사장님 ----------
+    @app.get('/api/store/me')
+    def store_me(s=Depends(store)):
+        a = hub.areas[s['area']]
+        incoming = hub.con.execute("SELECT COUNT(*) FROM offers WHERE chosen_store=? AND status='chosen'",
+                                   (s['id'],)).fetchone()[0]
+        visits = hub.con.execute("SELECT COUNT(*) FROM offers WHERE chosen_store=? AND status='visited'",
+                                 (s['id'],)).fetchone()[0]
+        return {'store_id': s['id'], 'name': s['display_name'] or a.names[a.index[s['id']]], 'area': s['area'],
+                'total': s['total_tables'], 'used': s['used_tables'], 'open_from': s['open_from'],
+                'open_to': s['open_to'], 'incoming': incoming, 'visits': visits}
+
+    @app.post('/api/store/tables')
+    def store_tables(body: dict = Body(...), s=Depends(store)):
+        return hub.set_tables(s['id'], used=_int(body.get('used')), delta=_int(body.get('delta')),
+                              total=_int(body.get('total')))
+
+    @app.post('/api/store/visits')
+    def store_visit(body: dict = Body(...), s=Depends(store)):
+        return hub.confirm_visit(s['id'], str(body.get('code', '')).strip(), str(body.get('result', 'seated')))
+
+    # ---------- 가게 단말(ESP32) ----------
+    @app.post('/api/device/tables')
+    def device_tables(body: dict = Body(...), x_device_token: str = Header('')):
+        return hub.device_tables(str(body.get('device_id', '')), x_device_token, _int(body.get('delta')) or 0,
+                                 _int(body.get('seq')) or 0)
+
+    @app.get('/api/device/state')
+    def device_state(device_id: str = Query(...), x_device_token: str = Header('')):
+        return hub.device_state(device_id, x_device_token)
+
+    # ---------- 운영자 ----------
+    @app.get('/api/admin/stores', dependencies=[Depends(admin)])
+    def admin_stores(area: str, q: str = '', limit: int = 30):
+        a = hub.areas[area]
+        o = next(iter(a.origins))
+        rows = {r['id']: r for r in hub.con.execute('SELECT * FROM stores WHERE area=? AND total_tables IS NOT NULL',
+                                                    (area,))}
+        idx = [i for i, n in enumerate(a.names) if q in n] if q else [a.index[s] for s in rows]
+        idx = sorted(idx, key=lambda i: a.dist[o][i])[:limit]
+        return [{'id': a.ids[i], 'name': a.names[i], 'dist': round(float(a.dist[o][i])),
+                 'tables_est': int(a.tables_est[i]),
+                 'registered': a.ids[i] in rows,
+                 'total': rows[a.ids[i]]['total_tables'] if a.ids[i] in rows else None,
+                 'used': rows[a.ids[i]]['used_tables'] if a.ids[i] in rows else None} for i in idx]
+
+    @app.post('/api/admin/stores/{store_id}/register', dependencies=[Depends(admin)])
+    def admin_register(store_id: str, req: Request, body: dict = Body(...)):
+        r = hub.register_store(store_id, _int(body.get('total')) or 0, body.get('open_from') or '00:00',
+                               body.get('open_to') or '23:59', bool(body.get('participating', True)),
+                               _int(body.get('used')), body.get('name'))
+        return r | {'owner_url': f"{_base(cfg, req)}/o/{r['token']}"}
+
+    @app.post('/api/admin/stores/{store_id}/tables', dependencies=[Depends(admin)])
+    def admin_tables(store_id: str, body: dict = Body(...)):
+        return hub.set_tables(store_id, used=_int(body.get('used')), delta=_int(body.get('delta')),
+                              total=_int(body.get('total')))
+
+    @app.post('/api/admin/devices', dependencies=[Depends(admin)])
+    def admin_device(body: dict = Body(...)):
+        return hub.bind_device(str(body['device_id']), str(body['store_id']))
+
+    @app.get('/api/admin/suggest', dependencies=[Depends(admin)])
+    def admin_suggest(area: str):
+        return hub.suggest_people(area)
+
+    @app.post('/api/admin/waves', dependencies=[Depends(admin)])
+    def admin_wave(body: dict = Body(...)):
+        return hub.start_wave(str(body.get('area', '')), body.get('origin'), _int(body.get('people')))
+
+    @app.get('/api/admin/report', dependencies=[Depends(admin)])
+    def admin_report(wave_id: int):
+        return hub.report(wave_id)
+
+    @app.post('/api/admin/replay', dependencies=[Depends(admin)])
+    def admin_replay(body: dict = Body(...)):
+        return hub.start_replay(str(body['start']), float(body.get('speed', 1)))
+
+    @app.delete('/api/admin/replay', dependencies=[Depends(admin)])
+    def admin_replay_stop():
+        return hub.stop_replay()
+
+    @app.post('/api/admin/reset', dependencies=[Depends(admin)])
+    def admin_reset():
+        return hub.reset_demo()
+
+    @app.get('/api/admin/qr-links', dependencies=[Depends(admin)])
+    def admin_links(req: Request):
+        base = _base(cfg, req)
+        return [{'origin': o, 'area': k, 'url': f'{base}/c?o={o}'} for k, a in hub.areas.items() for o in a.origins]
+
+    # ---------- 상황판 ----------
+    @app.get('/api/board/stores')
+    def board_stores(area: str):
+        return hub.board_stores(area)
+
+    @app.get('/api/board/state')
+    def board_state(area: str):
+        return hub.board_state(area)
+
+    @app.get('/api/stream')
+    async def stream(req: Request):
+        q: asyncio.Queue = asyncio.Queue(maxsize=200)
+        broker.subs.add(q)
+
+        async def gen():
+            try:
+                yield 'retry: 3000\n\n'
+                while True:
+                    try:
+                        msg = await asyncio.wait_for(q.get(), timeout=15)
+                        yield f'data: {msg}\n\n'
+                    except asyncio.TimeoutError:
+                        if await req.is_disconnected():
+                            break
+                        yield ': ping\n\n'
+            finally:
+                broker.subs.discard(q)
+        return StreamingResponse(gen(), media_type='text/event-stream',
+                                 headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+    # ---------- 화면 ----------
+    app.mount('/static', StaticFiles(directory=WEB), name='static')
+
+    @app.get('/')
+    def root():
+        o = next(iter(next(iter(hub.areas.values())).origins))
+        return RedirectResponse(f'/c?o={o}')
+
+    @app.get('/c')
+    def citizen_page():
+        return FileResponse(os.path.join(WEB, 'citizen.html'))
+
+    @app.get('/o/{token}')
+    def owner_page(token: str):
+        return FileResponse(os.path.join(WEB, 'owner.html'))
+
+    @app.get('/board')
+    def board_page():
+        return FileResponse(os.path.join(WEB, 'board.html'))
+
+    return app
+
+
+def _int(v):
+    if v is None or v == '':
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise HubError(422, 'bad_number', f'숫자가 아님: {v}') from None
+
+
+def _base(cfg: Settings, req: Request) -> str:
+    return cfg.public_url.rstrip('/') if cfg.public_url else str(req.base_url).rstrip('/')
+
+
+app = create_app() if os.environ.get('AFTERLIGHT_NO_APP') != '1' else None
