@@ -52,6 +52,9 @@ def main():
     if a.device:
         r = call(a.base, a.token, 'POST', '/api/admin/devices', {'device_id': a.device, 'store_id': pick[0]['id']})
         print(f"단말 {a.device} → {pick[0]['name']}  토큰: {r['token']}")
+        print('!! 단말 토큰이 새로 발급됐다. 예전 토큰은 이제 거절된다(401 → 단말이 누름을 버림).')
+        print('!! firmware/esp32_terminal/config.h의 DEVICE_TOKEN을 위 토큰으로 바꾸고 펌웨어를 다시 올릴 것.')
+        print('!! 이미 올린 단말을 그대로 쓰려면 다음부터 --device 없이 실행(시연 초기화는 토큰을 바꾸지 않는다).')
 
 
 if __name__ == '__main__':

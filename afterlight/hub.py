@@ -47,7 +47,7 @@ def _h(token: str) -> str:
 def _r(x: float) -> int:
     """PRD의 '반올림'(0.5는 올림). 파이썬 round()는 0.5를 짝수 쪽으로 보내(round(2.5)=2) 쓰지 않는다.
     가게 좌석 추정의 np.round는 sim2.py와 같아야 하므로(T1) 그대로 둔다."""
-    return int(math.floor(x + 0.5))
+    return int(math.floor(x + 0.5 + 1e-9))      # 50 × 0.29 = 14.4999…98 같은 부동소수 오차를 0.5로 본다
 
 
 def _kst(ts: float) -> datetime:
@@ -535,6 +535,11 @@ class Hub:
                 plan2, unmet2, improve = E.improve_plan(plan2, unmet2, org, P, free, avail, cost2,
                                                         self.cfg.group * self.cfg.ticket, self.cfg.min_return, lf,
                                                         time_budget=self.cfg.opt_time_s)
+            if on and improve and plan2.sum() == 0:
+                # 효과 기준이 배정을 모두 뺐다 = 이 회차는 보상을 줘도 이득이 없다. 보상 끈 회차로 저장해
+                # 손님에게 자연 선택 3곳(보상 0원)을 보여 준다(보상은 켰는데 추천이 비는 일을 막음)
+                on = False
+                improve = improve | {'all_removed': True}
             loss_with = E._loss_after(lf, plan2, unmet2, org, P, free) if on else loss_none
             unmet = int(unmet2.sum())
             for k_, o in enumerate(oids):
@@ -756,8 +761,11 @@ class Hub:
     def expire(self) -> int:
         now = self.now()
         with self.lock:
+            # 잡기 없는 추천(보상 끈 회차·부스 대체)은 10분 뒤 만료: 다시 들어오면 새 추천(새 배정)을 받는다
             rows = self.con.execute("SELECT * FROM offers WHERE (status='offered' AND hold_until IS NOT NULL "
-                                    "AND hold_until<?) OR (status='chosen' AND code_until<?)", (now, now)).fetchall()
+                                    "AND hold_until<?) OR (status='offered' AND hold_until IS NULL AND created_at<?) "
+                                    "OR (status='chosen' AND code_until<?)",
+                                    (now, now - self.cfg.nohold_ttl_s, now)).fetchall()
             for o in rows:
                 self._release(o, 'expired')
             return len(rows)

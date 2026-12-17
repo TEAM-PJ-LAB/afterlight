@@ -167,7 +167,16 @@ def main(argv=None) -> int:
                 continue
             reg = {x[0] for x in con.execute('SELECT id FROM stores WHERE area=? AND total_tables IS NOT NULL', (k,))}
             people = args.people or hub.suggest_people(k).get('people') or 5000
-            t = Hub(Settings(db_path=tmp, data_dir=cfg.data_dir, admin_token='trial', params_path=cfg.params_path))
+            # 설정도 복사본에서: 시험 회차가 계산 방식을 바꿔 보더라도 실제 data/params.json은 그대로 둔다
+            tparams = os.path.join(td, 'params.json')
+            if os.path.exists(cfg.params_path):
+                import shutil
+                shutil.copy(cfg.params_path, tparams)
+            # Settings는 환경 변수(AFTERLIGHT_*)가 넘긴 값보다 우선하므로, 만든 뒤에 직접 덮어써 복사본만 쓰게 한다.
+            # 시험 회차는 USB 백업에도 쓰지 않는다(회차 번호가 겹쳐 실제 백업을 덮어씀).
+            ts = Settings()
+            ts.db_path, ts.data_dir, ts.admin_token, ts.params_path, ts.backup_dir = tmp, cfg.data_dir, 'trial', tparams, ''
+            t = Hub(ts)
             try:
                 w = t.start_wave(k, people=people)
             except HubError as e:

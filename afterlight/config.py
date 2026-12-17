@@ -47,7 +47,7 @@ class Settings:
     alpha: float = 0.3                   # 퇴장 인원 중 근처에서 먹고 갈 비율 (가정, 근거 수치 없음)
     reward_mode: str = 'auto'            # auto(혼잡 연동) 또는 always(분산 모드)
     alloc_mode: str = 'prd'              # 배분: prd(싼 가게부터 상한까지) / effective(보상 1원당 min_return원 이상 되찾는 배정만)
-    opt_time_s: float = 0.3              # 효과 기준 탐색에 쓰는 최대 시간(초). 기기와 상관없이 회차를 1초 안에
+    opt_time_s: float = 0.8              # 효과 기준 탐색의 비상 시간 상한(초). 평소에는 탐색 횟수로 멈춰 기기가 달라도 같은 결과
     min_return: float = 1.1              # 효과 기준의 문턱: 보상 1원 + 수수료 10% = 고객이 실제 내는 1.1원
     loss_model: str = 'prd'              # 이탈 계산: prd(PRD 식, 평균 수요) / stochastic(손님 수 흔들림까지 반영한 기대값)
     virtual_part: float = 0.0            # 가상 참여율. S1 실측 기록 때만 0.2
@@ -55,6 +55,7 @@ class Settings:
 
     # 운영
     hold_s: int = 120                    # 추천 1순위 임시 잡기
+    nohold_ttl_s: int = 600              # 잡기 없는 추천(보상 끈 회차)이 살아 있는 시간
     code_ttl_s: int = 900                # 코드 유효 15분
     booth: float = 0.0                   # 체험 부스 모드(1=켬): 방문 확인된 자리를 회차 배정으로 돌려놓아
                                          # 참가자 수십 명이 한 회차에서 계속 체험. 코드 3분, 배정이 동나도 빈 화면 대신 근처 가게
@@ -62,10 +63,11 @@ class Settings:
     use_walk_net: bool = True            # data/walk.json(도로망 도보 거리)이 있으면 쓴다. False면 직선 × 1.3
     max_people: int = 200000             # 회차 퇴장 인원 상한(오타 방지. 서울라이트 DDP 최대 실측이 수만 명대)
     far_m: float = 500.0                 # 분산률 기준 거리
-    rate_per_10s: int = 120              # IP당 공개 요청 한도
+    rate_per_10s: int = 600              # IP당 공개 요청 한도. 행사장 와이파이는 참가자 전원이 공인 IP 하나라 넉넉히(84명 동시 QR)
     collector_url: str = 'http://openapi.seoul.go.kr:8088/{key}/json/citydata_ppltn/1/5/{place}'
     seoul_key: str = ''
     collect_every_s: int = 300
+    collect_other_every: int = 3         # 행사장이 아닌 장소는 3번에 한 번(15분). 하루 호출 수를 1,000회 아래로
 
     def __post_init__(self):
         for f in fields(self):

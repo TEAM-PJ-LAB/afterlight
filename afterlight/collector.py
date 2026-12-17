@@ -264,14 +264,29 @@ def places(cfg: Settings) -> list[str]:
     return known_places(cfg)[0]
 
 
-def collect_once(cfg: Settings, con) -> dict:
+def event_places(cfg: Settings | None = None) -> list[str]:
+    """퇴장 인원 제안에 쓰는 행사장 장소(지역마다 event_place)."""
+    out = []
+    for path in (os.path.join(ROOT, 'config', 'areas.json'),
+                 os.path.join((cfg or Settings()).data_dir, 'areas.json')):
+        try:
+            areas = json.load(open(path, encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        for k, a in areas.items():
+            if not k.startswith('_') and a.get('event_place') and a['event_place'] not in out:
+                out.append(a['event_place'])
+    return out
+
+
+def collect_once(cfg: Settings, con, only: list[str] | None = None) -> dict:
     now = time.time()
     stamp = datetime.fromtimestamp(now, KST)
     folder = os.path.join(cfg.rec_dir, stamp.strftime('%Y%m%d'))
     os.makedirs(folder, exist_ok=True)
     known, alias = known_places(cfg)
     result = {}
-    for p in known:
+    for p in (only if only is not None else known):
         try:
             b, obj = fetch(cfg, p)
             ext = 'xml' if b.lstrip().startswith(b'<') else 'json'
@@ -355,10 +370,18 @@ def main(argv: list[str]) -> int:
     if not cfg.seoul_key:
         print('SEOUL_API_KEY가 없다', file=sys.stderr)
         return 2
+    # 하루 호출 수를 줄인다(서울 열린데이터 API는 하루 호출 한도가 있을 수 있다): 행사장 장소는 5분마다,
+    # 나머지 장소는 collect_other_every번에 한 번(기본 3 → 15분). 6곳이면 하루 1,728회 → 960회.
+    ev = event_places(cfg)
+    tick = 0
     while True:
-        print(datetime.now(KST).isoformat(timespec='seconds'), collect_once(cfg, con), flush=True)
+        known = places(cfg)
+        only = known if (argv[:1] == ['once'] or tick % max(1, cfg.collect_other_every) == 0) \
+            else [p for p in known if p in ev]
+        print(datetime.now(KST).isoformat(timespec='seconds'), collect_once(cfg, con, only), flush=True)
         if argv[:1] == ['once']:
             return 0
+        tick += 1
         time.sleep(cfg.collect_every_s)
 
 
