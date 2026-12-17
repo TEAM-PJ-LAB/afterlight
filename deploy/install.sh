@@ -26,7 +26,7 @@ timedatectl set-ntp true
 # 3) 파이썬
 sudo -u "$USER_NAME" python3 -m venv "$DIR/.venv"
 sudo -u "$USER_NAME" "$DIR/.venv/bin/pip" install --upgrade pip
-sudo -u "$USER_NAME" "$DIR/.venv/bin/pip" install -r "$DIR/requirements.txt"
+sudo -u "$USER_NAME" "$DIR/.venv/bin/pip" install -r "$DIR/requirements-hub.txt"     # 허브에 필요한 4개만(pandas·pyproj는 노트북용)
 
 # 4) 설정 파일(처음 한 번)
 if [ ! -f /etc/afterlight.env ]; then
