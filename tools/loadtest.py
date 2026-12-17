@@ -10,16 +10,19 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import ssl
 import statistics
 import sys
 import time
 
 import httpx
 
+SSL = ssl.create_default_context()   # 클라이언트마다 새로 만들면 시험 쪽 CPU가 막혀 서버 지연처럼 보인다
+
 
 async def citizen(base: str, i: int, origin: str, lat: list, errors: list):
     ip = {'CF-Connecting-IP': f'10.77.{i // 250}.{i % 250 + 1}'}   # 사람마다 다른 폰(다른 IP)으로 본다
-    async with httpx.AsyncClient(base_url=base, timeout=10, headers=ip) as c:
+    async with httpx.AsyncClient(base_url=base, timeout=10, headers=ip, verify=SSL) as c:
         try:
             r = await c.post('/api/session')
             r.raise_for_status()
@@ -39,15 +42,17 @@ async def citizen(base: str, i: int, origin: str, lat: list, errors: list):
 
 
 async def device(base: str, dev: str, token: str, stop: asyncio.Event, errors: list, sent: list):
+    """sent에 누름마다 응답 시간(초)을 넣는다."""
     seq = int(time.time())                     # 이전 시험과 겹치지 않는 시작 번호
-    async with httpx.AsyncClient(base_url=base, timeout=5, headers={'X-Device-Token': token}) as c:
+    async with httpx.AsyncClient(base_url=base, timeout=5, headers={'X-Device-Token': token}, verify=SSL) as c:
         d = 1
         while not stop.is_set():
             seq += 1
+            t = time.perf_counter()
             r = await c.post('/api/device/tables', json={'device_id': dev, 'delta': d, 'seq': seq})
             if r.status_code != 200:
                 errors.append(('device', r.status_code, r.text[:80]))
-            sent.append(seq)
+            sent.append(time.perf_counter() - t)
             d = -d
             await asyncio.sleep(1)
 
@@ -55,7 +60,7 @@ async def device(base: str, dev: str, token: str, stop: asyncio.Event, errors: l
 async def main(a) -> int:
     base = a.base.rstrip('/')
     if a.admin:
-        async with httpx.AsyncClient(base_url=base, timeout=30, headers={'X-Admin-Token': a.admin}) as c:
+        async with httpx.AsyncClient(base_url=base, timeout=30, headers={'X-Admin-Token': a.admin}, verify=SSL) as c:
             r = await c.post('/api/admin/waves', json={'area': a.area, 'origin': a.origin, 'people': a.people})
             r.raise_for_status()
             w = r.json()
@@ -63,18 +68,19 @@ async def main(a) -> int:
     lat, errors, sent = [], [], []
     stop = asyncio.Event()
     dev = asyncio.create_task(device(base, a.device, a.device_token, stop, errors, sent)) if a.device else None
+    await asyncio.sleep(0)
     t0 = time.perf_counter()
     await asyncio.gather(*(citizen(base, i, a.origin, lat, errors) for i in range(a.users)))
     total = time.perf_counter() - t0
     if dev:
-        await asyncio.sleep(max(0.0, 3 - total))
+        await asyncio.sleep(max(0.0, 5 - total))
         stop.set()
         await dev
     lat.sort()
     p95 = lat[int(0.95 * (len(lat) - 1))] if lat else float('nan')
     out = {'users': a.users, 'done': len(lat), 'errors': len(errors), 'p50_s': round(statistics.median(lat), 3) if lat else None,
            'p95_s': round(p95, 3), 'max_s': round(lat[-1], 3) if lat else None, 'total_s': round(total, 2),
-           'device_presses': len(sent)}
+           'device_presses': len(sent), 'device_max_s': round(max(sent), 3) if sent else None}
     print(json.dumps(out, ensure_ascii=False))
     for e in errors[:10]:
         print('오류', e)

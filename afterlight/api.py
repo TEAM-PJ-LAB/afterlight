@@ -87,7 +87,7 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
         if not secrets.compare_digest(x_admin_token or k, cfg.admin_token):
             raise HubError(401, 'bad_admin_token', '운영자 토큰이 맞지 않음')
 
-    def store(x_store_token: str = Header('')):
+    async def store(x_store_token: str = Header('')):
         return hub.store_by_token(x_store_token)
 
     def session(req: Request, res: Response) -> str:
@@ -133,7 +133,7 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
 
     # ---------- 사장님 ----------
     @app.get('/api/store/me')
-    def store_me(s=Depends(store)):
+    async def store_me(s=Depends(store)):
         a = hub.areas[s['area']]
         incoming = hub.con.execute("SELECT COUNT(*) FROM offers WHERE chosen_store=? AND status='chosen'",
                                    (s['id'],)).fetchone()[0]
@@ -144,22 +144,23 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
                 'open_to': s['open_to'], 'incoming': incoming, 'visits': visits}
 
     @app.post('/api/store/tables')
-    def store_tables(body: dict = Body(...), s=Depends(store)):
+    async def store_tables(body: dict = Body(...), s=Depends(store)):
         return hub.set_tables(s['id'], used=_int(body.get('used')), delta=_int(body.get('delta')),
                               total=_int(body.get('total')))
 
     @app.post('/api/store/visits')
-    def store_visit(body: dict = Body(...), s=Depends(store)):
+    async def store_visit(body: dict = Body(...), s=Depends(store)):
         return hub.confirm_visit(s['id'], str(body.get('code', '')).strip(), str(body.get('result', 'seated')))
 
     # ---------- 가게 단말(ESP32) ----------
+    # 가게 단말·사장님 요청은 async로 받아 스레드 대기열을 건너뛴다: 붐빌 때도 1초 안에 반영(F8·F9)
     @app.post('/api/device/tables')
-    def device_tables(body: dict = Body(...), x_device_token: str = Header('')):
+    async def device_tables(body: dict = Body(...), x_device_token: str = Header('')):
         return hub.device_tables(str(body.get('device_id', '')), x_device_token, _int(body.get('delta')) or 0,
                                  _int(body.get('seq')) or 0)
 
     @app.get('/api/device/state')
-    def device_state(device_id: str = Query(...), x_device_token: str = Header('')):
+    async def device_state(device_id: str = Query(...), x_device_token: str = Header('')):
         return hub.device_state(device_id, x_device_token)
 
     # ---------- 운영자 ----------

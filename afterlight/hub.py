@@ -238,7 +238,7 @@ class Hub:
                                  'used_tables=?, used_at=?, demo_used=?, token_hash=?, display_name=? WHERE id=?',
                                  (int(participating), open_from, open_to, total, used, self.now(), used,
                                   _h(token), name, store_id))
-            self._emit_tables(store_id)
+                self._emit_tables(store_id)          # 이벤트도 같은 묶음에 넣어 디스크 쓰기를 한 번으로
             return {'store_id': store_id, 'token': token}
 
     def store_by_token(self, token: str):
@@ -266,7 +266,7 @@ class Hub:
         with self.lock:
             with self.tx():
                 self._apply_tables(store_id, used, delta, total)
-            return self._emit_tables(store_id)
+                return self._emit_tables(store_id)
 
     def _emit_tables(self, store_id: str) -> dict:
         r = self.con.execute('SELECT * FROM stores WHERE id=?', (store_id,)).fetchone()
@@ -307,7 +307,7 @@ class Hub:
             with self.tx():
                 self._apply_tables(dev['store_id'], None, delta, None)
                 self.con.execute('UPDATE devices SET last_seq=?, seen_at=? WHERE id=?', (seq, self.now(), device_id))
-            return {**self._emit_tables(dev['store_id']), 'duplicate': False}
+                return {**self._emit_tables(dev['store_id']), 'duplicate': False}
 
     def device_state(self, device_id: str, token: str) -> dict:
         dev = self._device(device_id, token)
@@ -462,8 +462,8 @@ class Hub:
                     (oid, session, w['id'] if w else None, a.key, origin, json.dumps(cards, ensure_ascii=False),
                      int(bool(w and w['reward_on'])), held, now + self.cfg.hold_s if held else None,
                      'offered' if cards else 'empty', now))
-            if cards:
-                self.emit('offer', a.key, {'offer_id': oid, 'held': held, 'wave_id': w['id'] if w else None})
+                if cards:
+                    self.emit('offer', a.key, {'offer_id': oid, 'held': held, 'wave_id': w['id'] if w else None})
             return self.offer_view(oid)
 
     def offer_view(self, oid: str) -> dict:
@@ -510,7 +510,7 @@ class Hub:
                                  'code_until=?, reward=? WHERE id=?',
                                  (store_id, store_id if o['reward_on'] else None, self._new_code(),
                                   now + self.cfg.code_ttl_s, cards[store_id]['reward'] if o['reward_on'] else 0, oid))
-            self.emit('choose', o['area'], {'offer_id': oid, 'store_id': store_id})
+                self.emit('choose', o['area'], {'offer_id': oid, 'store_id': store_id})
             return self.offer_view(oid)
 
     def cancel(self, session: str, oid: str) -> dict:
@@ -562,8 +562,8 @@ class Hub:
                 if amount:
                     self.con.execute('INSERT INTO ledger(session, offer_id, store_id, wave_id, amount, ts) '
                                      'VALUES(?,?,?,?,?,?)', (o['session'], o['id'], store_id, o['wave_id'], amount, now))
-            out = {'offer_id': o['id'], 'store_id': store_id, 'result': result, 'reward': amount}
-            self.emit('visit', o['area'], out)
+                out = {'offer_id': o['id'], 'store_id': store_id, 'result': result, 'reward': amount}
+                self.emit('visit', o['area'], out)
             return out
 
     def wallet(self, session: str) -> dict:
