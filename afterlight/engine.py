@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -115,17 +116,16 @@ def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray) -> f
     pmfY = _pois_logpmf_table(mu, max(cmax, int(np.max(mu) + 12 * math.sqrt(np.max(mu) + 1) + 12)))
     survY = np.clip(1.0 - np.cumsum(pmfY, axis=1), 0.0, 1.0)[:, :cmax + 1]
     eminY = np.concatenate([np.zeros((len(est), 1)), np.cumsum(survY, axis=1)[:, :cmax]], axis=1)   # r=0..cmax
-    # R_j = c_j − x (x < c_j), 0 (x ≥ c_j)
-    lost = 0.0
-    for j in range(len(est)):
-        c = int(est[j])
-        if c <= 0:
-            lost += mu[j]
-            continue
-        px = pmf[j, :c]                                     # P(X = x), x = 0..c−1  → R = c − x
-        r = c - np.arange(c)
-        lost += float((px * (mu[j] - eminY[j, r])).sum()) + float(max(0.0, 1.0 - px.sum())) * mu[j]
-    return float(lost)
+    # R_j = c_j − x (x < c_j), 0 (x ≥ c_j). 가게마다 돌지 않고 (가게 × x) 표 한 번으로 계산
+    if cmax == 0:
+        return float(mu.sum())
+    x = np.arange(cmax)[None, :]
+    inside = x < est[:, None]                               # x < c_j 인 칸만
+    px = np.where(inside, pmf[:, :cmax], 0.0)               # P(X_j = x)
+    r = np.clip(est[:, None] - x, 0, cmax)                  # 남은 자리 c_j − x
+    em = np.take_along_axis(eminY, r, axis=1)               # E[min(Y_j, r)]
+    lost = (px * (mu[:, None] - em)).sum(1) + np.clip(1.0 - px.sum(1), 0.0, 1.0) * mu
+    return float(lost.sum())
 
 
 def capacity(est: np.ndarray, org: int, pU: np.ndarray, part: np.ndarray, max_fill: float,
@@ -309,6 +309,16 @@ def fair_min_cost_assign(need: np.ndarray, avail: np.ndarray, cost: np.ndarray, 
     return plan, need - plan.sum(1)
 
 
+def capacity_multi(est, org, P, part, max_fill, rounding='nearest') -> np.ndarray:
+    """출발 지점 여럿의 배정 상한: 예약 = min(빈, R(Σ_i 비수락_i × p_ij)), 상한 = R((빈 − 예약) × φ), 참여만."""
+    est = np.asarray(est, dtype=int)
+    r_x = (np.asarray(org)[:, None] * P).sum(0)
+    R = (lambda v: np.floor(v + 0.5)) if rounding == 'nearest' else np.ceil
+    reserve = np.minimum(est, R(r_x).astype(int))
+    capf = (est - reserve) * max_fill
+    return np.maximum(np.where(part, (np.floor(capf + 0.5) if rounding == 'nearest' else np.floor(capf)).astype(int), 0), 0)
+
+
 def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, est: np.ndarray, d: np.ndarray,
                     part: np.ndarray, p: Params, rounding: str = 'nearest', tries: int = 2, loss=None) -> MultiPlan:
     """출발 지점이 여럿인 한 회차. d는 (출발 지점 수, 가게 수) 도보 거리.
@@ -329,14 +339,246 @@ def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, es
     org = demand - comply
     if D <= 0 or loss_none < p.thr * D:
         return MultiPlan(False, loss_none, loss_none, np.zeros((n_o, len(est)), int), comply.copy(), cost, demand, comply)
-    r_x = (org[:, None] * P).sum(0)
-    R = (lambda v: np.floor(v + 0.5)) if rounding == 'nearest' else np.ceil
-    reserve = np.minimum(est, R(r_x).astype(int))
-    capf = (est - reserve) * p.max_fill
-    avail = np.maximum(np.where(part, (np.floor(capf + 0.5) if rounding == 'nearest' else np.floor(capf)).astype(int), 0), 0)
+    avail = capacity_multi(est, org, P, part, p.max_fill, rounding)
     plan, unmet = fair_min_cost_assign(comply, avail, cost, d)
     rest = (org + unmet)
     xr = (rest[:, None] * P).sum(0)
     Dr = float(rest.sum())
     loss_with = lf(Dr, xr / Dr, est - plan.sum(0)) if Dr > 0 else 0.0
     return MultiPlan(True, loss_none, loss_with, plan, unmet, cost, demand, comply)
+
+
+# ---------- 효과를 따지는 배정(선택, 허브 alloc_mode='effective') ----------
+def _loss_after(lf, plan: np.ndarray, unmet: np.ndarray, org: np.ndarray, P: np.ndarray, est: np.ndarray) -> float:
+    """배정 뒤 예측 이탈. 안내를 안 따른 팀(org)과 못 채운 팀(unmet)이 출발 지점별 확률(P)로 남은 자리를 고른다.
+    출발 지점 1곳이면 plan_wave의 loss_with와 같은 값."""
+    rest = org + unmet
+    Dr = float(rest.sum())
+    if Dr <= 0:
+        return 0.0
+    x = rest @ P
+    return lf(Dr, x / Dr, est - plan.sum(0))
+
+
+def _prd_loss_batch(X: np.ndarray, cap: np.ndarray) -> np.ndarray:
+    """PRD 이탈식을 후보 여러 개에 한 번에(행 = 후보). X: 가게별 수요(k×n), cap: 가게별 자리(k×n).
+    predict_loss(D, x/D, cap)와 같은 값: 1차 min(x, c), 넘친 수요가 '전체 수요 비율'로 한 번 더."""
+    s1 = np.minimum(X, cap)
+    over = (X - s1).sum(1)
+    tot = X.sum(1)
+    pm = np.divide(X, tot[:, None], out=np.zeros_like(X), where=tot[:, None] > 0)
+    s2 = np.minimum(over[:, None] * pm, cap - s1)
+    return over - s2.sum(1)
+
+
+def _rank_dense(plan, unmet, org, P, est, cells, sign):
+    """_rank의 단순한(느린) 판. 테스트에서 _rank와 같은지 확인하는 기준."""
+    rest = (org + unmet).astype(float)
+    x0 = rest @ P
+    cap0 = (est - plan.sum(0)).astype(float)
+    ii = np.array([c[0] for c in cells]); jj = np.array([c[1] for c in cells])
+    X = np.repeat(x0[None, :], len(cells), 0) - sign * P[ii]
+    cap = np.repeat(cap0[None, :], len(cells), 0)
+    cap[np.arange(len(cells)), jj] -= sign
+    return _prd_loss_batch(X, cap)
+
+
+def _rank(plan, unmet, org, P, est, cells, sign):
+    """한 칸 바꿀 때의 PRD 이탈(후보별), 정확히 _rank_dense와 같은 값을 빠르게.
+    sign=−1: 출발 지점 i의 배정 한 팀을 빼서 자연 선택으로(수요 += P_i, 가게 j 자리 +1),
+    sign=+1: 더하기(수요 −= P_i, 가게 j 자리 −1).
+    출발 지점별로 수요 벡터 X_i는 하나뿐이고 후보마다 다른 건 가게 j 한 칸이다. 2차 시도 합
+    S(o) = Σ_k min(o·pm_k, r_k)는 o에 대해 조각 선형이라, 꺾이는 점 r_k/pm_k를 정렬해 두면
+    후보마다 이분 탐색 한 번(O(log n))으로 구하고 가게 j 항만 고친다."""
+    rest = (org + unmet).astype(float)
+    x0 = rest @ P
+    cap0 = (est - plan.sum(0)).astype(float)
+    ii = np.array([c[0] for c in cells], dtype=int); jj = np.array([c[1] for c in cells], dtype=int)
+    out = np.empty(len(cells))
+    for i in np.unique(ii):
+        sel = np.flatnonzero(ii == i)
+        j = jj[sel]
+        X = x0 - sign * P[i]
+        tot = X.sum()
+        if tot <= 0:
+            out[sel] = 0.0
+            continue
+        pm = X / tot
+        s1 = np.minimum(X, cap0)
+        r = cap0 - s1
+        over0 = float((X - s1).sum())
+        # S(o) = Σ min(o·pm_k, r_k): t_k = r_k / pm_k 이하면 r_k, 넘으면 o·pm_k
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t = np.where(pm > 0, r / pm, np.inf)
+        order = np.argsort(t, kind='stable')
+        ts, rs, ps = t[order], r[order], pm[order]
+        r_cum = np.concatenate([[0.0], np.cumsum(rs)])                  # t ≤ o 인 것들의 r 합
+        p_suf = np.concatenate([np.cumsum(ps[::-1])[::-1], [0.0]])      # t > o 인 것들의 pm 합
+        capj = cap0[j] - sign
+        s1j = np.minimum(X[j], capj)
+        rj = capj - s1j
+        over = over0 + (s1[j] - s1j)
+        idx = np.searchsorted(ts, over, side='right')
+        S = r_cum[idx] + over * p_suf[idx]
+        S = S - np.minimum(over * pm[j], r[j]) + np.minimum(over * pm[j], rj)
+        out[sel] = over - S
+    return out
+
+
+def _improve_from(plan, unmet, org, P, est, avail, cost, GT, tau, lf, max_iter, budget, deadline=None):
+    """지역 탐색. 후보는 PRD 식(행렬 한 번)으로 고르고, 받아들일지는 lf로 전체 순이익을 계산해 정한다.
+    lf 호출 수를 budget으로 제한한다(난수 반영 식은 무겁다)."""
+    plan = plan.copy(); unmet = unmet.copy()
+    calls = [0]
+
+    def net(pl, um):
+        calls[0] += 1
+        return -_loss_after(lf, pl, um, org, P, est) * GT - tau * float((pl * cost).sum())
+
+    cur = net(plan, unmet)
+    moved = 0
+    late = (lambda: deadline is not None and time.perf_counter() > deadline)
+    for _ in range(max_iter):
+        if calls[0] >= budget or late():
+            break
+        changed = False
+        base = _loss_after(predict_loss, plan, unmet, org, P, est)
+        # 1) 빼기
+        rem = list(zip(*np.nonzero(plan)))
+        rv = []
+        if rem:
+            lv = _rank(plan, unmet, org, P, est, rem, -1)
+            keep = (lv - base) * GT - tau * np.array([cost[i, j] for i, j in rem])
+            order = np.argsort(keep)
+            rv = [(keep[t], rem[t][0], rem[t][1]) for t in order]
+            cand = [x for x in rv if x[0] < 0]
+            k = len(cand)
+            while k >= 1 and calls[0] < budget and not late():
+                pl = plan.copy(); um = unmet.copy()
+                for _, i, j in cand[:k]:
+                    pl[i, j] -= 1; um[i] += 1
+                v = net(pl, um)
+                if v > cur + 1e-9:
+                    plan, unmet, cur = pl, um, v
+                    changed = True
+                    break
+                k //= 2
+        # 2) 더하기
+        av = []
+        room = avail - plan.sum(0)
+        if unmet.sum() > 0 and (room > 0).any() and calls[0] < budget and not late():
+            base = _loss_after(predict_loss, plan, unmet, org, P, est)
+            js = np.flatnonzero(room > 0)
+            add = [(i, j) for i in np.flatnonzero(unmet > 0) for j in js[np.argsort(cost[i, js])][:400]]
+            lv = _rank(plan, unmet, org, P, est, add, +1)
+            gain = (base - lv) * GT - tau * np.array([cost[i, j] for i, j in add])
+            order = np.argsort(-gain)
+            av = [(gain[t], add[t][0], add[t][1]) for t in order]
+            cand = [x for x in av if x[0] > 0]
+            k = len(cand)
+            while k >= 1 and calls[0] < budget and not late():
+                pl = plan.copy(); um = unmet.copy()
+                for _, i, j in cand[:k]:
+                    if um[i] <= 0 or pl[:, j].sum() >= avail[j]:
+                        continue
+                    pl[i, j] += 1; um[i] -= 1
+                if (pl != plan).any():
+                    v = net(pl, um)
+                    if v > cur + 1e-9:
+                        plan, unmet, cur = pl, um, v
+                        changed = True
+                        break
+                k //= 2
+        # 3) 옮기기: 빼기 하위 8 × 더하기 상위 8, PRD 식으로 먼저 거르고 lf로 확인
+        if not changed and rv and av and calls[0] < budget and not late():
+            best = None
+            for _, i, j in rv[:8]:
+                for _, i2, j2 in av[:8]:
+                    if (i, j) == (i2, j2) or calls[0] >= budget or late():
+                        continue
+                    pl = plan.copy(); um = unmet.copy()
+                    pl[i, j] -= 1; um[i] += 1
+                    if um[i2] <= 0 or pl[:, j2].sum() >= avail[j2]:
+                        continue
+                    pl[i2, j2] += 1; um[i2] -= 1
+                    v = net(pl, um)
+                    if v > cur + 1e-9 and (best is None or v > best[0]):
+                        best = (v, pl, um)
+            if best:
+                cur, plan, unmet = best
+                moved += 1; changed = True
+        if not changed:
+            break
+    return plan, unmet, cur, moved, calls[0]
+
+
+def improve_plan(plan: np.ndarray, unmet: np.ndarray, org: np.ndarray, P: np.ndarray, est: np.ndarray,
+                 avail: np.ndarray, cost: np.ndarray, value_per_team: float, min_return: float = 1.1,
+                 lf=None, max_iter: int = 40, time_budget: float | None = None):
+    """PRD 배정(싼 가게부터 상한까지)을 출발점으로, 보상 1원이 매출 min_return원 이상을 되찾지 못하는 배정은 빼고,
+    남은 상한 안에서 그 기준을 넘는 배정은 더하고, 따로는 안 되지만 같이는 되는 '옮기기'도 본다.
+
+    목적: 순이익 = −(배정 뒤 이탈 팀 × 1팀 매출) − min_return × 보상비 를 최대로
+      (안내 없음 이탈은 상수라 '되찾은 팀 × 1팀 매출 − τ × 보상비' 최대와 같다).
+      value_per_team = g × 1인 객단가, min_return 1.1 = 보상 1원 + 수수료 10%(고객이 실제 내는 돈).
+    후보는 PRD 식(빠름)으로, 문제가 작으면 선택한 식(lf)으로 한계 효과를 재서 고르고, 실제로 바꿀지는 늘 lf로
+    전체 순이익이 늘 때만 받아들인다. PRD 배정과 빈 배정 두 출발점에서 각각 돌려 나은 쪽을 쓴다.
+    그래서 결과는 PRD 배정보다 순이익이 나빠지지 않는다. 지역 탐색이라 전역 최적은 보장하지 않는다
+    (작은 문제는 전수 탐색과 비교해 테스트). 반환: (plan, unmet, info)"""
+    lf = lf or predict_loss
+    deadline = time.perf_counter() + time_budget if time_budget else None
+    late = (lambda: deadline is not None and time.perf_counter() > deadline)
+    GT_, tau_ = float(value_per_team), float(min_return)
+    live = np.flatnonzero(np.asarray(avail) > 0)
+    limit = 5000 if lf is predict_loss else 40              # 전수 탐색 한도: 파이에서도 0.3초 안(PRD 식 0.005ms, 난수 반영 약 3ms)
+    combos = 1
+    for a_ in np.asarray(avail)[live]:
+        combos *= int(a_) + 1
+        if combos > limit:
+            break
+    if plan.shape[0] == 1 and combos <= limit:
+        # 작은 문제(시연 규모): 가능한 배정을 전부 대 본다 → 전역 최적
+        import itertools
+        C = int(plan.sum() + unmet.sum())
+        start = -_loss_after(lf, plan, unmet, org, P, est) * GT_ - tau_ * float((plan * cost).sum())
+        best_v, best_pl = start, plan.copy()
+        timed_out = False
+        for combo in itertools.product(*[range(int(avail[j]) + 1) for j in live]):
+            if late():
+                timed_out = True
+                break
+            tot = sum(combo)
+            if tot > C:
+                continue
+            pl = np.zeros_like(plan); pl[0, live] = combo
+            v = -_loss_after(lf, pl, np.array([C - tot]), org, P, est) * GT_ - tau_ * float((pl * cost).sum())
+            if v > best_v + 1e-9:
+                best_v, best_pl = v, pl
+        um = np.array([C - int(best_pl.sum())])
+        return best_pl, um, {'net_start': start, 'net_end': best_v, 'removed': int((plan - best_pl).clip(0).sum()),
+                             'added': int((best_pl - plan).clip(0).sum()), 'moved': 0,
+                             'start_point': 'exhaustive', 'timed_out': timed_out}
+    GT, tau = GT_, tau_
+    start = -_loss_after(lf, plan, unmet, org, P, est) * GT - tau * float((plan * cost).sum())
+    zero = np.zeros_like(plan)
+    if lf is predict_loss:
+        a = _improve_from(plan, unmet, org, P, est, avail, cost, GT, tau, lf, max_iter, 400, deadline)
+        b = _improve_from(zero, unmet + plan.sum(1), org, P, est, avail, cost, GT, tau, lf, max_iter, 400, deadline)
+        best = a if a[2] >= b[2] - 1e-9 else b
+        if best[2] < start - 1e-9:                            # 시간이 모자라 빈 출발점이 덜 자랐으면 PRD 배정 그대로
+            best = (plan, unmet, start, 0, 0)
+        sp = 'prd' if best is a else ('empty' if best is b else 'prd-kept')
+    else:
+        # 무거운 식(난수 반영): 빠른 PRD 식으로 두 출발점을 탐색해 후보를 만들고, lf로 비교한 뒤 lf로 짧게 다듬는다
+        a = _improve_from(plan, unmet, org, P, est, avail, cost, GT, tau, predict_loss, max_iter, 400, deadline)
+        b = _improve_from(zero, unmet + plan.sum(1), org, P, est, avail, cost, GT, tau, predict_loss, max_iter, 400, deadline)
+        cands = [('prd', plan, unmet), ('prd-search', a[0], a[1]), ('empty-search', b[0], b[1])]
+        scored = [(-_loss_after(lf, pl, um, org, P, est) * GT - tau * float((pl * cost).sum()), name, pl, um)
+                  for name, pl, um in cands]
+        v0, sp, pl0, um0 = max(scored, key=lambda t: t[0])
+        c = _improve_from(pl0, um0, org, P, est, avail, cost, GT, tau, lf, 4, 12, deadline)
+        best = c if c[2] >= v0 - 1e-9 else (pl0, um0, v0, 0, 0)
+    plan2, unmet2, cur, moved = best[0], best[1], best[2], best[3]
+    return plan2, unmet2, {'net_start': start, 'net_end': cur, 'removed': int((plan - plan2).clip(0).sum()),
+                           'added': int((plan2 - plan).clip(0).sum()), 'moved': moved, 'start_point': sp,
+                           'timed_out': late()}

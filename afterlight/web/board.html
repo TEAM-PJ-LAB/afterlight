@@ -74,8 +74,8 @@ const won = n => n == null ? '–' : Math.round(n).toLocaleString('ko-KR') + '�
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const kst = ts => new Date(ts * 1000).toLocaleTimeString('en-GB', {timeZone: 'Asia/Seoul', hour12: false});
 const PNAME = {max_fill: '배정 상한 φ', k: '보상 원/m', d0: '보상 시작 m', cap: '보상 상한 원', thr: '혼잡 기준', alpha: '식사 전환 α',
-               group: '평균 일행 g', comply: '수락률', virtual_part: '가상 참여율', booth: '체험 부스(1=켬)', reward_mode: '보상 모드', loss_model: '이탈 계산'};
-const CHOICE = {auto: '자동(혼잡 연동)', always: '항상 켬(분산)', prd: 'PRD 식(평균 수요)', stochastic: '난수 반영(정확)'};
+               group: '평균 일행 g', comply: '수락률', virtual_part: '가상 참여율', booth: '체험 부스(1=켬)', reward_mode: '보상 모드', loss_model: '이탈 계산', alloc_mode: '배분 방식', min_return: '효과 기준(1원당 최소 원)'};
+const CHOICE = {auto: '자동(혼잡 연동)', always: '항상 켬(분산)', prd: 'PRD', stochastic: '난수 반영(정확)', effective: '효과 기준(낭비 제거)'};
 let map, dots = {}, names = {}, origins = {}, moveLayer, base = null, tileErr = 0, pending = null;
 
 async function api(path, opt = {}) {
