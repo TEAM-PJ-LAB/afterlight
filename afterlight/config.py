@@ -55,6 +55,7 @@ class Settings:
     booth: float = 0.0                   # 체험 부스 모드(1=켬): 방문 확인된 자리를 회차 배정으로 돌려놓아
                                          # 참가자 수십 명이 한 회차에서 계속 체험. 코드 3분, 배정이 동나도 빈 화면 대신 근처 가게
     booth_code_ttl_s: int = 180
+    use_walk_net: bool = True            # data/walk.json(도로망 도보 거리)이 있으면 쓴다. False면 직선 × 1.3
     max_people: int = 200000             # 회차 퇴장 인원 상한(오타 방지. 서울라이트 DDP 최대 실측이 수만 명대)
     far_m: float = 500.0                 # 분산률 기준 거리
     rate_per_10s: int = 120              # IP당 공개 요청 한도
@@ -66,7 +67,11 @@ class Settings:
         for f in fields(self):
             v = os.environ.get('AFTERLIGHT_' + f.name.upper())
             if v is not None:
-                setattr(self, f.name, type(getattr(self, f.name))(v))
+                cur = getattr(self, f.name)
+                if isinstance(cur, bool):                # bool('False')는 True라서 따로 읽는다
+                    setattr(self, f.name, v.strip().lower() in ('1', 'true', 'yes', 'on', '예'))
+                else:
+                    setattr(self, f.name, type(cur)(v))
         if not self.seoul_key:
             self.seoul_key = os.environ.get('SEOUL_API_KEY', '')
         if not self.params_path:

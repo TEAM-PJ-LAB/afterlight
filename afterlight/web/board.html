@@ -106,7 +106,8 @@ async function init() {
   moveLayer = L.layerGroup().addTo(map);
   if (K) {
     $('console').style.display = 'block';
-    $('origin').innerHTML = s.origins.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('');
+    $('origin').innerHTML = s.origins.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')
+      + (s.origins.length > 1 ? '<option value="*">모든 출구(한 번에 최적 배분)</option>' : '');
     const h = await api('/api/health');
     $('area').innerHTML = Object.keys(h.areas).map(a => `<option value="${a}" ${a === AREA ? 'selected' : ''}>${a}</option>`).join('');
     loadParams();
@@ -153,22 +154,27 @@ function draw(st) {
   const w = st.wave, k = st.kpi || {};
   if (w) {
     const planned = w.alloc.reduce((a, x) => a + x.planned, 0);
+    const nStores = new Set(w.alloc.map(x => x.store_id)).size;
+    const acc = k.accept_measured == null ? '' : ` · 수락률 실측 ${pct(k.accept_measured)}(${k.accept_n}명${k.booth ? ', 부스' : ''}) / 가정 ${pct(k.accept_assumed)}`;
+    const split = w.extra && w.extra.split ? ' · 출구별 ' + Object.entries(w.extra.split).map(([o, n]) => `${esc(o)} ${n}`).join(', ') : '';
     $('wave').innerHTML = `${w.id}회차 · 퇴장 ${w.people.toLocaleString()}명 <span class="pill ${w.reward_on ? 'on' : 'off'}">${w.reward_on ? '보상 켬' : '보상 끔'}</span>`;
-    $('wavesub').textContent = `${kst(w.started_at)} · ${w.teams.toLocaleString()}팀 중 안내 수락 ${w.comply.toLocaleString()}팀 · 배정 ${planned}팀 · 가게 ${w.alloc.length}곳`;
+    $('wavesub').innerHTML = `${kst(w.started_at)} · ${w.teams.toLocaleString()}팀 중 안내 수락 ${w.comply.toLocaleString()}팀 · 배정 ${planned}팀 · 가게 ${nStores}곳${split}${acc}`;
   } else { $('wave').textContent = '대기 중'; $('wavesub').textContent = ''; }
   graph(st.series);
   const tiles = [
     ['분산률', pct(k.far_share), '도보 500m 밖 가게를 고른 비율'],
-    ['전체 이탈률', pct(k.loss_rate_with), `안내 없음 ${pct(k.loss_rate_none)}`],
+    ['전체 이탈률', pct(k.loss_rate_with), `안내 없음 ${pct(k.loss_rate_none)}` + (k.range && k.range['5'] ? ` · 손님이 5번까지 다시 고르면 ${pct(k.range['5'].loss_rate_none)}` : '')],
     ['만석 이탈률', pct(k.full_rate), '돌려보냄 ÷ (안내 완료 + 돌려보냄)'],
     ['보상비', won(k.reward_paid), `계획 ${won(k.planned_cost)}`],
-    ['보상 1원당 증분 매출', k.sales_per_won == null ? '–' : k.sales_per_won.toFixed(2) + '원', '되찾은 손님만 센 하한값'],
+    ['보상 1원당 증분 매출', k.sales_per_won == null ? '–' : k.sales_per_won.toFixed(2) + '원',
+     k.sales_per_won_range ? `모델 추정 · 가정에 따라 ${k.sales_per_won_range[0].toFixed(2)}~${k.sales_per_won_range[1].toFixed(2)}원, 실측은 켬·끔 실증` : '모델 추정, 실측은 켬·끔 실증'],
     ['방문 확인', (k.visits ?? 0) + '팀', `추천 ${k.offers ?? 0}건`],
   ];
   $('kpis').innerHTML = tiles.map(t => `<div class="kpi"><div class="l">${t[0]}</div><div class="v">${t[1]}</div><div class="s">${t[2]}</div></div>`).join('');
   const s = st.suggest;
   $('pop').textContent = s && s.people != null
     ? `퇴장 인원 제안 ${s.people.toLocaleString()}명 = (${Math.round(s.now).toLocaleString()} − ${Math.round(s.fcst_1h).toLocaleString()}) × α ${s.alpha}`
+      + (s.people_range ? ` (α ${s.alpha_range[0]}~${s.alpha_range[1]}면 ${s.people_range[0].toLocaleString()}~${s.people_range[1].toLocaleString()}명)` : '')
       + (s.stale ? ` · ${esc(s.time)} 기준(${s.age_min}분 전, 수집 확인)` : '')
       + (s.jump ? ` · 직전(${esc(s.prev_time.slice(11))}) ${Math.round(s.prev).toLocaleString()}명에서 급변, 값 확인` : '')
       + (s.fcst_far ? ` · 예측이 ${esc(s.fcst_time.slice(11))} 것뿐(1시간 뒤와 ${Math.abs(s.fcst_off_min)}분 차이)` : '')
@@ -199,8 +205,8 @@ const out = t => $('res').textContent = typeof t === 'string' ? t : JSON.stringi
 async function startWave() {
   const v = $('people').value.trim();
   try {
-    const w = await api('/api/admin/waves', {method: 'POST', body: JSON.stringify({area: AREA, origin: $('origin').value, people: v === '' ? null : +v})});
-    out(`${w.id}회차: ${w.reward_on ? '보상 켬' : '보상 끔'} · 예측 이탈 ${w.loss_none.toFixed(1)}팀 → ${w.loss_with.toFixed(1)}팀 · 배정 ${w.alloc.length}곳`);
+    const w = await api('/api/admin/waves', {method: 'POST', body: JSON.stringify({area: AREA, origin: $('origin').value, people: v === '' ? null : v})});
+    out(`${w.id}회차: ${w.reward_on ? '보상 켬' : '보상 끔'} · 예측 이탈 ${w.loss_none.toFixed(1)}팀 → ${w.loss_with.toFixed(1)}팀 · 배정 ${new Set(w.alloc.map(x => x.store_id)).size}곳`);
     refresh();
   } catch (e) { out(e.message); }
 }

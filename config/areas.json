@@ -24,6 +24,24 @@
           127.0094,
           37.5667
         ]
+      },
+      {
+        "id": "ddp_hcp1",
+        "name": "동대문역사문화공원역 1번 출구",
+        "lonlat": [
+          127.009184,
+          37.565747
+        ],
+        "_src": "OpenStreetMap railway=subway_entrance ref=1"
+      },
+      {
+        "id": "dongdaemun1",
+        "name": "동대문역 1번 출구",
+        "lonlat": [
+          127.009937,
+          37.5701
+        ],
+        "_src": "OpenStreetMap railway=subway_entrance ref=1"
       }
     ],
     "places": [
@@ -32,7 +50,8 @@
       "동대문역",
       "광장(전통)시장"
     ],
-    "event_place": "DDP(동대문디자인플라자)"
+    "event_place": "DDP(동대문디자인플라자)",
+    "_origins_note": "첫 번째(ddp)가 기본 출발 지점. 회차를 '모든 출구'로 열면 share 비율(없으면 똑같이)로 퇴장 인원을 나눠 최소비용유량으로 한 번에 배분"
   },
   "seongsu": {
     "name": "성수",

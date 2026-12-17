@@ -17,8 +17,8 @@ CREATE TABLE IF NOT EXISTS waves(
   people INTEGER, teams INTEGER, comply INTEGER, reward_on INTEGER, loss_none REAL, loss_with REAL,
   unmet INTEGER, planned_cost REAL, params TEXT, closed_at REAL);
 CREATE TABLE IF NOT EXISTS alloc(
-  wave_id INTEGER NOT NULL, store_id TEXT NOT NULL, planned INTEGER NOT NULL, remaining INTEGER NOT NULL,
-  cost REAL NOT NULL, dist REAL NOT NULL, PRIMARY KEY(wave_id, store_id));
+  wave_id INTEGER NOT NULL, store_id TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '', planned INTEGER NOT NULL,
+  remaining INTEGER NOT NULL, cost REAL NOT NULL, dist REAL NOT NULL, PRIMARY KEY(wave_id, store_id, origin));
 CREATE TABLE IF NOT EXISTS offers(
   id TEXT PRIMARY KEY, session TEXT NOT NULL, wave_id INTEGER, area TEXT NOT NULL, origin TEXT NOT NULL,
   stores TEXT NOT NULL, reward_on INTEGER NOT NULL, held_store TEXT, hold_until REAL, chosen_store TEXT,
@@ -47,6 +47,21 @@ def connect(path: str) -> sqlite3.Connection:
     con.executescript(SCHEMA)
     if 'params' not in {r[1] for r in con.execute('PRAGMA table_info(waves)')}:
         con.execute('ALTER TABLE waves ADD COLUMN params TEXT')
+    if 'extra' not in {r[1] for r in con.execute('PRAGMA table_info(waves)')}:
+        con.execute('ALTER TABLE waves ADD COLUMN extra TEXT')          # 범위 계산(시도 횟수별) 등
+    if 'origin' not in {r[1] for r in con.execute('PRAGMA table_info(alloc)')}:
+        # 예전 DB: 배정표에 출발 지점 열이 없었다. 출구 여러 곳 배분을 위해 (회차, 가게, 출발 지점)으로 다시 만든다
+        con.executescript('''
+            BEGIN;
+            CREATE TABLE alloc_new(
+              wave_id INTEGER NOT NULL, store_id TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '',
+              planned INTEGER NOT NULL, remaining INTEGER NOT NULL, cost REAL NOT NULL, dist REAL NOT NULL,
+              PRIMARY KEY(wave_id, store_id, origin));
+            INSERT INTO alloc_new SELECT a.wave_id, a.store_id, COALESCE(w.origin, ''), a.planned, a.remaining,
+                   a.cost, a.dist FROM alloc a LEFT JOIN waves w ON w.id = a.wave_id;
+            DROP TABLE alloc;
+            ALTER TABLE alloc_new RENAME TO alloc;
+            COMMIT;''')
     return con
 
 

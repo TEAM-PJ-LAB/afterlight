@@ -102,6 +102,7 @@ class Area:
     event_place: str
     index: dict              # 가게 id → 배열 위치
     vkey: np.ndarray         # 가상 참여 선정용 고정 값(가게 id SHA-256 → 0~1)
+    night_q: np.ndarray = None   # 밤에도 영업 중일 비율(업태별, tools/night_open.py). 없으면 1
 
 
 class Hub:
@@ -133,6 +134,18 @@ class Hub:
         import os
         areas = json.load(open(os.path.join(self.cfg.data_dir, 'areas.json'), encoding='utf-8'))
         stores = json.load(open(os.path.join(self.cfg.data_dir, 'stores.json'), encoding='utf-8'))
+        wp = os.path.join(self.cfg.data_dir, 'walk.json')
+        try:
+            walk_net = json.load(open(wp, encoding='utf-8')) if self.cfg.use_walk_net and os.path.exists(wp) else {}
+        except (OSError, ValueError):
+            walk_net = {}
+        self.walk_src = {}
+        np_ = os.path.join(self.cfg.data_dir, 'night_open.json')
+        try:
+            night = json.load(open(np_, encoding='utf-8')) if os.path.exists(np_) else None
+        except (OSError, ValueError):
+            night = None
+        self.night_src = night.get('source') if night else None
         out = {}
         for key, a in areas.items():
             st = [s for s in stores if s['gu'] in a['gu']]
@@ -147,13 +160,28 @@ class Hub:
                 key=key, name=a['name'], ids=ids, names=[s['name'] for s in st],
                 lat=np.array([s['lat'] for s in st]), lon=np.array([s['lon'] for s in st]),
                 tables_est=np.ceil(seats / self.cfg.seats_per_table).astype(int),
-                dist={o['id']: np.hypot(x - o['x'], y - o['y']) * self.cfg.walk for o in a['origins']},
+                dist={o['id']: self._walk_dist(walk_net.get(key, {}).get(o['id'], {}), ids,
+                                               np.hypot(x - o['x'], y - o['y']) * self.cfg.walk, (key, o['id']))
+                      for o in a['origins']},
                 origins={o['id']: o for o in a['origins']}, places=a['places'], event_place=a['event_place'],
                 index={sid: i for i, sid in enumerate(ids)},
+                night_q=np.array([float(night['by_type'].get(s.get('type') or '', night.get('default', 1.0)))
+                                  if night else 1.0 for s in st]),
                 vkey=np.array([int(hashlib.sha256(s.encode()).hexdigest()[:8], 16) / 2**32 for s in ids]))
             with self.tx():
                 self.con.executemany('INSERT OR IGNORE INTO stores(id, area) VALUES(?, ?)', [(s, key) for s in ids])
         return out
+
+    def _walk_dist(self, net: dict, ids, straight: np.ndarray, tag) -> np.ndarray:
+        """도로망 도보 거리(tools/walk_dist.py가 노트북에서 계산)가 있으면 그것, 없는 가게는 직선 × 1.3."""
+        if not net:
+            self.walk_src[tag] = 'straight'
+            return straight
+        d = np.array([float(net.get(s, np.nan)) for s in ids])
+        miss = np.isnan(d)
+        d[miss] = straight[miss]
+        self.walk_src[tag] = f'network({len(ids) - int(miss.sum())}/{len(ids)})'
+        return d
 
     @property
     def booth(self) -> bool:
@@ -236,7 +264,9 @@ class Hub:
         """(size, free, part, fresh). 사장님 입력이 유효하면 그 값, 아니면 면적 추정."""
         now = self.now()
         size = area.tables_est.copy()
-        free = np.floor(size * (1 - self.cfg.occ)).astype(int)
+        q = area.night_q if area.night_q is not None else 1.0
+        # 사장님 입력이 없는 가게: 빈 테이블 = ⌊크기 × (1 − 점유) × 밤 영업 비율⌋ (비율 파일이 없으면 1 → PRD 그대로)
+        free = np.floor(size * (1 - self.cfg.occ) * q + 1e-9).astype(int)
         part = np.zeros(len(size), bool)
         fresh = np.zeros(len(size), bool)
         for sid, r in self._store_rows(area).items():
@@ -401,6 +431,7 @@ class Hub:
             return {'people': None, 'reason': 'no_forecast', 'now': mid, 'time': pop['ppltn_time']}
         drop = max(0.0, mid - best[1])
         return {'people': _r(drop * self.cfg.alpha), 'now': mid, 'fcst_1h': best[1],
+                'people_range': [_r(drop * 0.2), _r(drop * 0.4)], 'alpha_range': [0.2, 0.4],
                 'fcst_time': best[0].strftime('%Y-%m-%d %H:%M'),
                 'alpha': self.cfg.alpha, 'time': pop['ppltn_time'], 'congest': pop['congest']}
 
@@ -436,7 +467,7 @@ class Hub:
     def start_wave(self, area_key: str, origin: str | None = None, people: int | None = None) -> dict:
         a = self.area(area_key)
         origin = origin or next(iter(a.origins))
-        if origin not in a.origins:
+        if origin != '*' and origin not in a.origins:
             raise HubError(404, 'unknown_origin', '모르는 출발 지점')
         if people is None:
             people = self.suggest_people(area_key).get('people')
@@ -458,27 +489,78 @@ class Hub:
             with self.tx():
                 self.con.execute('UPDATE waves SET closed_at=? WHERE area=? AND closed_at IS NULL', (now, area_key))
             size, free, part, _ = self.capacity(a)
-            d = a.dist[origin]
             teams = _r(people / self.cfg.group)
             comply = _r(teams * self.cfg.comply)
             p = self.p if self.cfg.reward_mode == 'auto' else replace(self.p, thr=-1.0)
-            w = E.plan_wave(teams, comply, size.astype(float), free, d, part, p, rounding='nearest')
-            planned_cost = float((w.plan * w.cost).sum())
+            sz = size.astype(float)
+            rows = []                                          # (가게 i, 출발 지점, 배정, 단가, 거리)
+            if origin != '*':
+                d = a.dist[origin]
+                w = E.plan_wave(teams, comply, sz, free, d, part, p, rounding='nearest')
+                on, loss_none, loss_with, unmet = w.on, w.loss_none, w.loss_with, w.unmet
+                rows = [(i, origin, int(w.plan[i]), float(w.cost[i]), float(d[i])) for i in np.flatnonzero(w.plan)]
+                pU = E.natural_probs(sz, d, p)
+                org_left = (teams - comply) + w.unmet
+                after = free - w.plan
+                scen = {k: [E.predict_loss(teams, pU, free, k), E.predict_loss(org_left, pU, after, k)]
+                        for k in (2, 3, 5)}
+            else:
+                oids = list(a.origins)
+                dem = self._split(teams, oids, a)
+                com = self._split(comply, oids, a, weights=dem)
+                D = np.vstack([a.dist[o] for o in oids])
+                m = E.plan_wave_multi(dem, com, sz, free, D, part, p, rounding='nearest')
+                on, loss_none, loss_with, unmet = m.on, m.loss_none, m.loss_with, int(m.unmet.sum())
+                for k_, o in enumerate(oids):
+                    rows += [(i, o, int(m.plan[k_, i]), float(m.cost[k_, i]), float(D[k_, i]))
+                             for i in np.flatnonzero(m.plan[k_])]
+                P = np.vstack([E.natural_probs(sz, D[k_], p) for k_ in range(len(oids))])
+                mix = (dem[:, None] * P).sum(0) / max(teams, 1)
+                rest = (dem - com) + m.unmet
+                rmix = (rest[:, None] * P).sum(0) / max(rest.sum(), 1)
+                after = free - m.plan.sum(0)
+                scen = {k: [E.predict_loss(teams, mix, free, k), E.predict_loss(float(rest.sum()), rmix, after, k)]
+                        for k in (2, 3, 5)}
+            planned_cost = float(sum(n * c for _, _, n, c, _ in rows))
+            extra = {'tries': {str(k): {'loss_none': v[0], 'loss_with': v[1]} for k, v in scen.items()},
+                     'walk': {o: self.walk_src.get((area_key, o), 'straight') for o in a.origins}}
+            if origin == '*':
+                extra['split'] = {o: int(n) for o, n in zip(oids, dem)}
             with self.tx():
                 cur = self.con.execute(
                     'INSERT INTO waves(area, origin, started_at, people, teams, comply, reward_on, loss_none, '
-                    'loss_with, unmet, planned_cost, params) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                    (area_key, origin, now, people, teams, comply, int(w.on), w.loss_none, w.loss_with,
-                     w.unmet, planned_cost, json.dumps(self.params()['values'])))
+                    'loss_with, unmet, planned_cost, params, extra) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (area_key, origin, now, people, teams, comply, int(on), loss_none, loss_with,
+                     unmet, planned_cost, json.dumps(self.params()['values']), json.dumps(extra)))
                 wid = cur.lastrowid
-                idx = np.flatnonzero(w.plan)
-                self.con.executemany('INSERT INTO alloc VALUES(?,?,?,?,?,?)',
-                                     [(wid, a.ids[i], int(w.plan[i]), int(w.plan[i]), float(w.cost[i]), float(d[i]))
-                                      for i in idx])
+                self.con.executemany('INSERT INTO alloc(wave_id, store_id, origin, planned, remaining, cost, dist) '
+                                     'VALUES(?,?,?,?,?,?,?)',
+                                     [(wid, a.ids[i], o, n, n, c, dd) for i, o, n, c, dd in rows])
             dbm.backup(self.con, self.cfg.backup_dir, f'afterlight_wave{wid}.db')
             out = self.wave_summary(wid)
             self.emit('wave', area_key, out)
             return out
+
+    def _split(self, total: int, oids: list, a: 'Area', weights=None) -> np.ndarray:
+        """total을 출발 지점별로 나눈다. weights가 없으면 설정의 share(없으면 똑같이). 합은 정확히 total
+        (최대 나머지 방식: 내림 뒤 남은 몫을 소수점이 큰 순서로 1씩)."""
+        if weights is None:
+            wts = np.array([float(a.origins[o].get('share', 1.0)) for o in oids])
+        else:
+            wts = np.asarray(weights, dtype=float)
+        if wts.sum() <= 0:
+            wts = np.ones(len(oids))
+        raw = total * wts / wts.sum()
+        out = np.floor(raw).astype(int)
+        for k in np.argsort(-(raw - out), kind='stable')[:total - int(out.sum())]:
+            out[k] += 1
+        return out
+
+    def _alloc_origin(self, wave_id, origin: str) -> str:
+        """추천이 쓰는 배정표 줄의 출발 지점. 출구 하나로 연 회차는 그 출구 줄을 모든 QR이 같이 쓰고(예전과 같음),
+        '모든 출구' 회차는 손님이 찍은 출구의 줄만 쓴다."""
+        r = self.con.execute('SELECT origin FROM waves WHERE id=?', (wave_id,)).fetchone()
+        return origin if r and r['origin'] == '*' else (r['origin'] if r else origin)
 
     def wave_summary(self, wid: int) -> dict:
         w = self.con.execute('SELECT * FROM waves WHERE id=?', (wid,)).fetchone()
@@ -488,8 +570,10 @@ class Hub:
                 'people': w['people'], 'teams': w['teams'], 'comply': w['comply'], 'reward_on': bool(w['reward_on']),
                 'loss_none': w['loss_none'], 'loss_with': w['loss_with'], 'unmet': w['unmet'],
                 'planned_cost': w['planned_cost'], 'closed': w['closed_at'] is not None,
-                'alloc': [{'store_id': r['store_id'], 'name': self._name(a, r['store_id']), 'planned': r['planned'],
-                           'remaining': r['remaining'], 'reward': r['cost'], 'dist': _r(r['dist'])} for r in alloc]}
+                'alloc': [{'store_id': r['store_id'], 'origin': r['origin'], 'name': self._name(a, r['store_id']),
+                           'planned': r['planned'], 'remaining': r['remaining'], 'reward': r['cost'],
+                           'dist': _r(r['dist'])} for r in alloc],
+                'extra': json.loads(w['extra'] or '{}') if 'extra' in w.keys() else {}}
 
     def _name(self, a: Area, sid: str) -> str:
         r = self.con.execute('SELECT display_name FROM stores WHERE id=?', (sid,)).fetchone()
@@ -532,7 +616,9 @@ class Hub:
             cards, held = [], None
             enroute = self._enroute(a.key)
             if w and w['reward_on']:
-                rows = [r for r in self.con.execute('SELECT * FROM alloc WHERE wave_id=? AND remaining>0', (w['id'],))
+                ao = self._alloc_origin(w['id'], origin)
+                rows = [r for r in self.con.execute('SELECT * FROM alloc WHERE wave_id=? AND origin=? AND remaining>0',
+                                                    (w['id'], ao))
                         if self._room(a, part, free, enroute, r['store_id'])]
                 if rows:
                     first = max(rows, key=lambda r: (r['remaining'], -r['cost'], -r['dist']))
@@ -554,8 +640,8 @@ class Hub:
             on = bool(held) if cards else bool(w and w['reward_on'])   # 부스 대체 추천은 보상 없음
             with self.tx():
                 if held:
-                    self.con.execute('UPDATE alloc SET remaining=remaining-1 WHERE wave_id=? AND store_id=?',
-                                     (w['id'], held))
+                    self.con.execute('UPDATE alloc SET remaining=remaining-1 WHERE wave_id=? AND store_id=? AND origin=?',
+                                     (w['id'], held, ao))
                 self.con.execute(
                     'INSERT INTO offers(id, session, wave_id, area, origin, stores, reward_on, held_store, hold_until, '
                     'status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
@@ -605,12 +691,13 @@ class Hub:
             now = self.now()
             with self.tx():
                 if o['reward_on'] and store_id != o['held_store']:
+                    ao = self._alloc_origin(o['wave_id'], o['origin'])
                     took = self.con.execute('UPDATE alloc SET remaining=remaining-1 WHERE wave_id=? AND store_id=? '
-                                            'AND remaining>0', (o['wave_id'], store_id)).rowcount
+                                            'AND origin=? AND remaining>0', (o['wave_id'], store_id, ao)).rowcount
                     if not took:
                         raise HubError(409, 'taken', '방금 자리가 찼어요. 다른 가게를 골라 주세요')
-                    self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=?',
-                                     (o['wave_id'], o['held_store']))
+                    self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=? AND origin=?',
+                                     (o['wave_id'], o['held_store'], ao))
                 self.con.execute("UPDATE offers SET status='chosen', chosen_store=?, held_store=?, code=?, "
                                  'code_until=?, reward=? WHERE id=?',
                                  (store_id, store_id if o['reward_on'] else None, self._new_code(),
@@ -630,8 +717,8 @@ class Hub:
     def _release(self, o, status: str):
         with self.tx():
             if o['reward_on'] and o['held_store']:
-                self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=?',
-                                 (o['wave_id'], o['held_store']))
+                self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=? AND origin=?',
+                                 (o['wave_id'], o['held_store'], self._alloc_origin(o['wave_id'], o['origin'])))
             self.con.execute('UPDATE offers SET status=?, done_at=? WHERE id=?', (status, self.now(), o['id']))
 
     def expire(self) -> int:
@@ -667,8 +754,8 @@ class Hub:
                                  ('visited' if result == 'seated' else 'full', now, o['id']))
                 if self.booth and o['reward_on'] and o['held_store']:
                     # 부스 모드: 손님이 먹고 나간 것으로 보고 그 자리를 회차 배정으로 돌려놓는다
-                    self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=?',
-                                     (o['wave_id'], o['held_store']))
+                    self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=? AND origin=?',
+                                     (o['wave_id'], o['held_store'], self._alloc_origin(o['wave_id'], o['origin'])))
                 if amount:
                     self.con.execute('INSERT INTO ledger(session, offer_id, store_id, wave_id, amount, ts) '
                                      'VALUES(?,?,?,?,?,?)', (o['session'], o['id'], store_id, o['wave_id'], amount, now))
@@ -704,13 +791,29 @@ class Hub:
         teams = max(w['teams'], 1)
         gain = (w['loss_none'] - w['loss_with']) * g * self.cfg.ticket
         done = st.get('visited', 0) + st.get('full', 0)
+        # 범위: 손님이 자리 없을 때 몇 번 다시 고르나(근거 없는 가정)에 따라 2번(기준·예선과 같음)·3번·5번
+        rng = {}
+        try:
+            for k, v in json.loads(w['extra'] or '{}').get('tries', {}).items():
+                gk = (v['loss_none'] - v['loss_with']) * g * self.cfg.ticket
+                rng[k] = {'loss_rate_none': v['loss_none'] / teams, 'loss_rate_with': v['loss_with'] / teams,
+                          'sales_per_won': gk / w['planned_cost'] if w['planned_cost'] else None}
+        except (TypeError, ValueError, KeyError, IndexError):
+            rng = {}
+        spw = [x['sales_per_won'] for x in rng.values() if x['sales_per_won'] is not None]
+        # 실측 수락률: 추천을 받고(가게 3곳) 끝난 사람 중 가게를 고른 비율. 가정값(수락률)과 나란히 보여 준다
+        dec = self.con.execute("SELECT COUNT(*) AS n, SUM(chosen_store IS NOT NULL) AS c FROM offers "
+                               "WHERE wave_id=? AND status NOT IN ('empty','offered')", (w['id'],)).fetchone()
         return {'wave': w['id'], 'reward_on': bool(w['reward_on']), 'people': w['people'], 'teams': w['teams'],
                 'loss_rate_none': w['loss_none'] / teams, 'loss_rate_with': w['loss_with'] / teams,
                 'far_share': far / len(chose) if chose else None,
                 'full_rate': st.get('full', 0) / done if done else None,
                 'reward_paid': paid, 'planned_cost': w['planned_cost'],
                 'sales_per_won': gain / w['planned_cost'] if w['planned_cost'] else None,
-                'visits': st.get('visited', 0), 'offers': len(rows), 'status': st}
+                'visits': st.get('visited', 0), 'offers': len(rows), 'status': st,
+                'range': rng, 'sales_per_won_range': [min(spw), max(spw)] if spw else None,
+                'accept_measured': (dec['c'] or 0) / dec['n'] if dec['n'] else None, 'accept_n': dec['n'],
+                'accept_assumed': self.cfg.comply, 'booth': self.booth}
 
     def board_stores(self, area_key: str) -> dict:
         a = self.area(area_key)
@@ -726,7 +829,8 @@ class Hub:
         w = self.current_wave(area_key)
         alloc = {}
         if w:
-            for r in self.con.execute('SELECT * FROM alloc WHERE wave_id=?', (w['id'],)):
+            for r in self.con.execute('SELECT store_id, SUM(planned) AS planned, SUM(remaining) AS remaining '
+                                      'FROM alloc WHERE wave_id=? GROUP BY store_id', (w['id'],)):
                 alloc[r['store_id']] = (r['planned'], r['remaining'])
         virt = self.virtual_mask(a) if self.cfg.virtual_part > 0 else np.zeros(len(size), bool)
         live = {}

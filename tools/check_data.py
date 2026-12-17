@@ -183,6 +183,16 @@ def main(argv=None) -> int:
             else:
                 r.ok(msg)
 
+    print('[거리·영업 근거]')
+    for k in keys:
+        if k not in hub.areas:
+            continue
+        src = {o: hub.walk_src.get((k, o), 'straight') for o in hub.areas[k].origins}
+        net = all(v.startswith('network') for v in src.values())
+        (r.ok if net else r.warn)(f'{k}: 도보 거리 ' + ', '.join(f'{o} {v}' for o, v in src.items())
+                                  + ('' if net else ' → 노트북에서 python tools/walk_dist.py (없으면 직선 × 1.3)'))
+    (r.ok if hub.night_src else r.warn)('밤 영업 비율: ' + (hub.night_src or '없음(모든 가게가 밤에도 연다고 봄) → 추정매출 CSV로 python tools/night_open.py'))
+
     print('[허브]')
     (r.ok if cfg.seoul_key else r.warn)('SEOUL_API_KEY ' + ('있음' if cfg.seoul_key else '없음(실시간 수집 안 됨, 녹화 재생만)'))
     (r.ok if hub.time_ok() else r.fail)(f'서버 시계 {hub.health()["kst"]}' + ('' if hub.time_ok() else f' — {cfg.min_clock}보다 이르다'))
