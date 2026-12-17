@@ -98,6 +98,18 @@ def backup(con: sqlite3.Connection, dest_dir: str, name: str) -> str | None:
         with dst:
             con.backup(dst)
         dst.close()
+        _prune(dest_dir, keep=40)
         return path
     except Exception:  # noqa: BLE001
         return None
+
+
+def _prune(dest_dir: str, keep: int):
+    """밤새 회차를 많이 돌려도 USB가 차지 않게, 회차 백업은 최근 keep개만 남긴다."""
+    files = sorted((f for f in os.listdir(dest_dir) if f.startswith('afterlight_wave') and f.endswith('.db')),
+                   key=lambda f: os.path.getmtime(os.path.join(dest_dir, f)))
+    for f in files[:-keep]:
+        try:
+            os.remove(os.path.join(dest_dir, f))
+        except OSError:
+            pass

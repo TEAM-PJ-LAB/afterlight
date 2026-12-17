@@ -74,7 +74,7 @@ const won = n => n == null ? '–' : Math.round(n).toLocaleString('ko-KR') + '�
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const kst = ts => new Date(ts * 1000).toLocaleTimeString('en-GB', {timeZone: 'Asia/Seoul', hour12: false});
 const PNAME = {max_fill: '배정 상한 φ', k: '보상 원/m', d0: '보상 시작 m', cap: '보상 상한 원', thr: '혼잡 기준', alpha: '식사 전환 α',
-               group: '평균 일행 g', comply: '수락률', virtual_part: '가상 참여율', reward_mode: '보상 모드'};
+               group: '평균 일행 g', comply: '수락률', virtual_part: '가상 참여율', booth: '체험 부스(1=켬)', reward_mode: '보상 모드'};
 let map, dots = {}, names = {}, origins = {}, moveLayer, base = null, tileErr = 0, pending = null;
 
 async function api(path, opt = {}) {
@@ -169,6 +169,9 @@ function draw(st) {
   const s = st.suggest;
   $('pop').textContent = s && s.people != null
     ? `퇴장 인원 제안 ${s.people.toLocaleString()}명 = (${Math.round(s.now).toLocaleString()} − ${Math.round(s.fcst_1h).toLocaleString()}) × α ${s.alpha}`
+      + (s.stale ? ` · ${esc(s.time)} 기준(${s.age_min}분 전, 수집 확인)` : '')
+      + (s.jump ? ` · 직전(${esc(s.prev_time.slice(11))}) ${Math.round(s.prev).toLocaleString()}명에서 급변, 값 확인` : '')
+      + (s.fcst_far ? ` · 예측이 ${esc(s.fcst_time.slice(11))} 것뿐(1시간 뒤와 ${Math.abs(s.fcst_off_min)}분 차이)` : '')
     : '퇴장 인원 제안값 없음(실시간 인구 필요)';
   $('mode').innerHTML = st.replay && st.replay.on ? `<b class="rep">재생 ${esc(st.replay.time)} ×${st.replay.speed}</b>` : '<b class="live">라이브</b>';
   $('areaName').innerHTML = `지역 <b>${esc(st.name)}</b>`;

@@ -7,7 +7,9 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import math
 import os
+import re
 import secrets
 import time
 import urllib.request
@@ -77,6 +79,10 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
             q, now = hits[ip], time.monotonic()
             while q and now - q[0] > 10:
                 q.popleft()
+            if len(hits) > 5000:                 # 밤새 접속한 IP 기록이 쌓이지 않게 빈 기록은 지운다
+                for k in [k for k, v in hits.items() if not v or now - v[-1] > 10]:
+                    hits.pop(k, None)
+                q = hits[ip]
             if len(q) >= cfg.rate_per_10s:
                 return JSONResponse({'error': 'rate_limited', 'message': '잠시 후 다시 시도'}, status_code=429)
             q.append(now)
@@ -165,8 +171,8 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
 
     # ---------- 운영자 ----------
     @app.get('/api/admin/stores', dependencies=[Depends(admin)])
-    def admin_stores(area: str, q: str = '', limit: int = 30):
-        a = hub.areas[area]
+    def admin_stores(area: str, q: str = Query('', max_length=40), limit: int = Query(30, ge=1, le=200)):
+        a = hub.area(area)
         o = next(iter(a.origins))
         rows = {r['id']: r for r in hub.con.execute('SELECT * FROM stores WHERE area=? AND total_tables IS NOT NULL',
                                                     (area,))}
@@ -192,11 +198,14 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
 
     @app.post('/api/admin/devices', dependencies=[Depends(admin)])
     def admin_device(body: dict = Body(...)):
-        return hub.bind_device(str(body['device_id']), str(body['store_id']))
+        dev, sid = str(body.get('device_id', '')).strip(), str(body.get('store_id', '')).strip()
+        if not dev or len(dev) > 40:
+            raise HubError(422, 'bad_device_id', '단말 id는 1~40자')
+        return hub.bind_device(dev, sid)
 
     @app.get('/api/admin/suggest', dependencies=[Depends(admin)])
     def admin_suggest(area: str):
-        return hub.suggest_people(area)
+        return hub.suggest_view(area)
 
     @app.post('/api/admin/waves', dependencies=[Depends(admin)])
     def admin_wave(body: dict = Body(...)):
@@ -218,7 +227,7 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
 
     @app.post('/api/admin/replay', dependencies=[Depends(admin)])
     def admin_replay(body: dict = Body(...)):
-        return hub.start_replay(str(body['start']), float(body.get('speed', 1)))
+        return hub.start_replay(str(body.get('start', '')), body.get('speed', 1))
 
     @app.delete('/api/admin/replay', dependencies=[Depends(admin)])
     def admin_replay_stop():
@@ -287,12 +296,21 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
 
 
 def _int(v):
-    if v is None or v == '':
+    """사람이 친 숫자를 정수로. '3,000' '3000명' ' 3000 ' 3000.0 은 받고, 2.5·'abc'·True는 거절(422)."""
+    if v is None or (isinstance(v, str) and not v.strip()):
         return None
+    if isinstance(v, bool):
+        raise HubError(422, 'bad_number', f'숫자가 아님: {v}')
+    if isinstance(v, int):
+        return v
+    s = re.sub(r'[,\s]|명|개|팀|테이블|석', '', str(v)) if isinstance(v, str) else v
     try:
-        return int(v)
+        f = float(s)
     except (TypeError, ValueError):
         raise HubError(422, 'bad_number', f'숫자가 아님: {v}') from None
+    if not math.isfinite(f) or f != int(f):
+        raise HubError(422, 'bad_number', f'정수가 아님: {v}')
+    return int(f)
 
 
 _tunnel = {'t': 0.0, 'url': ''}

@@ -29,6 +29,30 @@ uvicorn afterlight.api:app --host 0.0.0.0 --port 8000
 - 시민 화면 `http://<허브>:8000/c?o=ddp`, 상황판 `http://<허브>:8000/board?area=ddp`, 운영자 콘솔은 상황판 주소에 `&k=<관리 토큰>`.
 - 가게 목록을 다시 만들려면 `data/raw/일반음식점_<구>.csv`(서울 열린데이터광장 OA-16094)를 넣고 `python tools/prep_stores.py`.
 
+## 데이터를 받으면
+
+형식이 예상과 달라도 읽힌다(인코딩, 열 이름, 좌표계, 시각 표기, 장소 이름 띄어쓰기, json·jsonl·xml·csv·gz·zip). 읽지 못하면 이유를 출력하고 기존 데이터는 건드리지 않는다.
+
+```bash
+# 1. 성동구 인허가: data/raw/에 넣는다(이름에 '성동구'가 있거나, 서울 전체 파일이면 주소로 거른다)
+python tools/prep_stores.py                    # [seongsu] 반경 안 가게 N곳이 나오면 성공
+#    좌표계 판별이 틀리면: --crs 성동구=EPSG:5181. 행사장 좌표를 알면 config/areas.json seongsu.center에 [경도, 위도]
+
+# 2. 실시간 인구 녹화분(정우진 수집기): 먼저 시험으로 읽어 보고 넣는다
+python -m afterlight.collector import 받은폴더 --dry
+python -m afterlight.collector import 받은폴더
+#    '설정에 없는 장소'가 나오면 config/areas.json "_place_alias"에 {"받은 이름": "설정 이름"} 추가 후 다시 import
+
+# 3. 점검: 가게 수, 장소별 인구 기간·빈 구간, 퇴장 인원 제안, DB 복사본에서 시험 회차까지
+python tools/check_data.py                     # ✗가 없으면 준비됨
+python tools/check_data.py --area seongsu --people 3000
+
+# 4. 퇴장 인원 제안이 녹화분에서 얼마나 맞았는지(서울시 예측 오차, 제안 인원 오차 ±N명)
+python tools/backtest.py --hours 21-24
+```
+
+`check_data.py`의 시험 회차에서 "보상은 켜지는데 추천할 가게가 없다"가 나오면, 시민 화면에 가게가 안 뜬다. 가게가 적은 지역에서는 안내를 따르지 않는 손님 몫(예약)이 빈 테이블을 다 차지하기 때문이다. 퇴장 인원을 바꾸거나 시연 가게를 더 등록해 ✓가 될 때까지 맞춘다.
+
 ## 라즈베리파이 허브
 
 1. Raspberry Pi OS 64-bit(데스크톱)를 굽고, 이 폴더를 `~/afterlight`로 복사한다.
@@ -45,6 +69,12 @@ python tools/demo_seed.py http://localhost:8000 <관리 토큰> --n 5 --dist 650
 ```
 
 시연 가게 5곳(빈 테이블 2개씩)이 등록되고 사장님 링크와 단말 토큰이 나온다. 콘솔에서 퇴장 인원 3,000명으로 "회차 종료"를 누르면 가게마다 배정이 1개씩 생겨, 동시에 QR을 찍은 5명의 1순위가 모두 갈린다.
+
+### 현장 투표 부스(참가자 체험)
+
+S2 조건(가게 5곳 × 배정 1개)은 6번째 사람부터 시민 화면이 빈다. 부스에서는 콘솔 파라미터 **체험 부스 = 1**로 켠다.
+방문 확인된 자리가 회차 배정으로 돌아와 한 회차에서 몇십 명이든 끝까지 체험하고, 상황판 방문 수·보상비가 계속 오른다.
+코드는 3분이면 풀리고, 동시에 몰려 배정이 잠깐 동나면 빈 화면 대신 근처 가게 3곳(보상 0원)을 보여 준다. 심사위원 발표(S2) 때는 0으로 둔다.
 
 ## 검증
 

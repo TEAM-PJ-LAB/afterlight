@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import secrets
 import threading
 import time
@@ -27,7 +28,7 @@ KST = timezone(timedelta(hours=9))
 # 운영자 콘솔에서 바꿀 수 있는 파라미터: 이름 → (최소, 최대). reward_mode는 따로 검사한다.
 PARAMS = {'max_fill': (0.0, 1.0), 'k': (0.0, 100.0), 'd0': (0.0, 2000.0), 'cap': (0.0, 100000.0),
           'thr': (0.0, 1.0), 'alpha': (0.0, 1.0), 'group': (1.0, 10.0), 'comply': (0.0, 1.0),
-          'virtual_part': (0.0, 1.0)}
+          'virtual_part': (0.0, 1.0), 'booth': (0.0, 1.0)}
 MODES = ('auto', 'always')
 
 
@@ -41,18 +42,49 @@ def _h(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _r(x: float) -> int:
+    """PRD의 '반올림'(0.5는 올림). 파이썬 round()는 0.5를 짝수 쪽으로 보내(round(2.5)=2) 쓰지 않는다.
+    가게 좌석 추정의 np.round는 sim2.py와 같아야 하므로(T1) 그대로 둔다."""
+    return int(math.floor(x + 0.5))
+
+
 def _kst(ts: float) -> datetime:
     return datetime.fromtimestamp(ts, KST)
 
 
+_HHMM = re.compile(r'^\s*(\d{1,2})\s*(?:[:시.]\s*(\d{1,2})?\s*분?)?\s*$')
+
+
+def _hhmm(v: str | None) -> str | None:
+    """'9' '9:0' '09:00' '21시' '21시 30분' '2130' → 'HH:MM'. 24:00은 하루 끝으로 받는다. 못 읽으면 None."""
+    if v is None:
+        return None
+    t = str(v).strip()
+    if re.fullmatch(r'\d{3,4}', t):
+        t = f'{t[:-2]}:{t[-2:]}'
+    m = _HHMM.match(t)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if (h, mi) == (24, 0):
+        return '24:00'
+    if h > 23 or mi > 59:
+        return None
+    return f'{h:02d}:{mi:02d}'
+
+
 def _open_now(open_from: str | None, open_to: str | None, ts: float) -> bool:
-    """'HH:MM' 두 개. 자정을 넘는 영업(17:00~02:00)도 된다. 등록이 없으면 닫힌 것으로 본다."""
-    if not open_from or not open_to:
+    """'HH:MM' 두 개. 자정을 넘는 영업(17:00~02:00)도 된다. 시작 = 끝이면 24시간 영업.
+    등록이 없거나 읽을 수 없으면 닫힌 것으로 본다."""
+    f, t = _hhmm(open_from), _hhmm(open_to)
+    if not f or not t:
         return False
+    if f == t or (f == '00:00' and t == '24:00'):
+        return True
     now = _kst(ts).strftime('%H:%M')
-    if open_from <= open_to:
-        return open_from <= now < open_to
-    return now >= open_from or now < open_to
+    if f <= t:
+        return f <= now < t
+    return now >= f or now < t
 
 
 @dataclass
@@ -122,6 +154,10 @@ class Hub:
             with self.tx():
                 self.con.executemany('INSERT OR IGNORE INTO stores(id, area) VALUES(?, ?)', [(s, key) for s in ids])
         return out
+
+    @property
+    def booth(self) -> bool:
+        return self.cfg.booth >= 0.5
 
     def area_of_origin(self, origin: str) -> Area:
         for a in self.areas.values():
@@ -227,6 +263,12 @@ class Hub:
                        participating: bool = True, used: int | None = None, name: str | None = None) -> dict:
         if total < 1:
             raise HubError(422, 'bad_total', '전체 테이블 수는 1 이상')
+        if total > 500:
+            raise HubError(422, 'bad_total', '전체 테이블 수가 너무 큼(500 이하)')
+        f, t = _hhmm(open_from), _hhmm(open_to)
+        if not f or not t:
+            raise HubError(422, 'bad_hours', f'영업시간을 읽을 수 없음: {open_from} ~ {open_to} (예: 17:00, 02:00)')
+        open_from, open_to = f, t
         with self.lock:
             r = self.con.execute('SELECT * FROM stores WHERE id=?', (store_id,)).fetchone()
             if not r:
@@ -255,6 +297,8 @@ class Hub:
         tot = total if total is not None else r['total_tables']
         if not tot or tot < 1:
             raise HubError(409, 'not_registered', '전체 테이블 수를 먼저 등록')
+        if tot > 500:
+            raise HubError(422, 'bad_total', '전체 테이블 수가 너무 큼(500 이하)')
         if used is not None and (used < 0 or used > tot):
             raise HubError(422, 'used_over_total', '사용 중은 0 이상, 전체 이하')
         new = used if used is not None else (r['used_tables'] or 0) + (delta or 0)
@@ -300,7 +344,10 @@ class Hub:
             raise HubError(422, 'bad_delta', 'delta는 +1 또는 -1')
         with self.lock:
             dev = self._device(device_id, token)
-            if seq <= dev['last_seq']:
+            # 단말은 seq를 플래시에 저장하고 대기열 맨 앞만 같은 seq로 다시 보낸다. 그래서 진짜 중복은
+            # 'seq = 마지막으로 받은 seq'뿐이다. 더 작은 seq는 펌웨어를 다시 올리거나 저장소가 지워져
+            # 번호가 처음부터 다시 시작된 것이므로, 버리지 않고 받아서 기준을 새 번호로 바꾼다.
+            if seq == dev['last_seq']:
                 st = self.device_state(device_id, token)
                 return {'store_id': dev['store_id'], 'name': st['store'], 'total': st['total'], 'used': st['used'],
                         'free': (st['total'] or 0) - (st['used'] or 0), 'duplicate': True}
@@ -332,7 +379,7 @@ class Hub:
 
     def suggest_people(self, area_key: str) -> dict:
         """(현재 인구 − 1시간 뒤 예측 인구) × α. 예측은 서울시 실시간 인구 API 값."""
-        a = self.areas[area_key]
+        a = self.area(area_key)
         pop = self.population(a.event_place)
         if not pop:
             return {'people': None, 'reason': 'no_population'}
@@ -343,15 +390,43 @@ class Hub:
         for f in pop['fcst']:
             try:
                 ft = datetime.strptime(f['time'], '%Y-%m-%d %H:%M')
-            except (KeyError, ValueError):
+                float(f['pmin']) + float(f['pmax'])
+            except (KeyError, ValueError, TypeError):
+                continue
+            if ft <= t0:            # 실측 시각보다 앞선 '예측'은 예측이 아니다
                 continue
             if best is None or abs((ft - target).total_seconds()) < abs((best[0] - target).total_seconds()):
                 best = (ft, (f['pmin'] + f['pmax']) / 2)
         if best is None:
             return {'people': None, 'reason': 'no_forecast', 'now': mid, 'time': pop['ppltn_time']}
         drop = max(0.0, mid - best[1])
-        return {'people': int(round(drop * self.cfg.alpha)), 'now': mid, 'fcst_1h': best[1],
+        return {'people': _r(drop * self.cfg.alpha), 'now': mid, 'fcst_1h': best[1],
+                'fcst_time': best[0].strftime('%Y-%m-%d %H:%M'),
                 'alpha': self.cfg.alpha, 'time': pop['ppltn_time'], 'congest': pop['congest']}
+
+    def suggest_view(self, area_key: str) -> dict:
+        """화면용 제안값. 라이브인데 마지막 실측이 30분 넘게 지났으면(수집이 멈춤) stale로 알린다."""
+        s = self.suggest_people(area_key)
+        if s.get('fcst_time'):
+            # PRD: 1시간 뒤에 '가장 가까운' 예측을 쓴다. 그 예측이 1시간에서 20분 넘게 떨어져 있으면 알린다
+            off = (datetime.strptime(s['fcst_time'], '%Y-%m-%d %H:%M')
+                   - datetime.strptime(s['time'], '%Y-%m-%d %H:%M')).total_seconds() / 60 - 60
+            s = s | {'fcst_off_min': int(off), 'fcst_far': abs(off) > 20}
+        if s.get('time'):
+            # 인구 급변: 직전 실측(30분 안)보다 50% 넘게 바뀌면 API 이상값일 수 있으니 알린다
+            prev = self.con.execute('SELECT pmin, pmax, ppltn_time FROM population WHERE place=? AND ppltn_time<? '
+                                    'ORDER BY ppltn_time DESC LIMIT 1',
+                                    (self.area(area_key).event_place, s['time'])).fetchone()
+            if prev and prev['pmin'] is not None and prev['pmax'] is not None:
+                gap = (datetime.strptime(s['time'], '%Y-%m-%d %H:%M')
+                       - datetime.strptime(prev['ppltn_time'], '%Y-%m-%d %H:%M')).total_seconds() / 60
+                pv = (prev['pmin'] + prev['pmax']) / 2
+                if gap <= 30 and pv > 0 and abs(s['now'] - pv) / pv > 0.5:
+                    s = s | {'jump': True, 'prev': pv, 'prev_time': prev['ppltn_time']}
+        if s.get('time') and not self.replay:
+            age = (_kst(self.now()).replace(tzinfo=None) - datetime.strptime(s['time'], '%Y-%m-%d %H:%M')).total_seconds() / 60
+            s = s | {'age_min': int(age), 'stale': age > 30}
+        return s
 
     # ---------- 회차 ----------
     def current_wave(self, area_key: str):
@@ -359,9 +434,7 @@ class Hub:
                                 (area_key,)).fetchone()
 
     def start_wave(self, area_key: str, origin: str | None = None, people: int | None = None) -> dict:
-        a = self.areas.get(area_key)
-        if not a:
-            raise HubError(404, 'unknown_area', '모르는 지역')
+        a = self.area(area_key)
         origin = origin or next(iter(a.origins))
         if origin not in a.origins:
             raise HubError(404, 'unknown_origin', '모르는 출발 지점')
@@ -371,17 +444,23 @@ class Hub:
                 raise HubError(409, 'no_demand', '퇴장 인원을 넣어 주세요(실시간 인구 없음)')
         if people < 0:
             raise HubError(422, 'bad_people', '퇴장 인원은 0 이상')
+        if people > self.cfg.max_people:
+            raise HubError(422, 'bad_people', f'퇴장 인원이 너무 큼({self.cfg.max_people:,}명 이하). 0을 하나 더 쳤는지 확인')
         if not self.time_ok():
             raise HubError(409, 'clock_not_set', '서버 시계가 맞지 않아 회차를 열 수 없음')
         with self.lock:
             self.expire()
             now = self.now()
+            # 지난 회차에서 1순위만 잡혀 있던(아직 안 고른) 추천은 풀어 준다. 다시 들어오면 새 회차 추천을 받는다.
+            # 이미 골라 코드를 받은 손님(chosen)은 그대로 둔다.
+            for o in self.con.execute("SELECT * FROM offers WHERE area=? AND status='offered'", (area_key,)).fetchall():
+                self._release(o, 'expired')
             with self.tx():
                 self.con.execute('UPDATE waves SET closed_at=? WHERE area=? AND closed_at IS NULL', (now, area_key))
             size, free, part, _ = self.capacity(a)
             d = a.dist[origin]
-            teams = int(round(people / self.cfg.group))
-            comply = int(round(teams * self.cfg.comply))
+            teams = _r(people / self.cfg.group)
+            comply = _r(teams * self.cfg.comply)
             p = self.p if self.cfg.reward_mode == 'auto' else replace(self.p, thr=-1.0)
             w = E.plan_wave(teams, comply, size.astype(float), free, d, part, p, rounding='nearest')
             planned_cost = float((w.plan * w.cost).sum())
@@ -410,7 +489,7 @@ class Hub:
                 'loss_none': w['loss_none'], 'loss_with': w['loss_with'], 'unmet': w['unmet'],
                 'planned_cost': w['planned_cost'], 'closed': w['closed_at'] is not None,
                 'alloc': [{'store_id': r['store_id'], 'name': self._name(a, r['store_id']), 'planned': r['planned'],
-                           'remaining': r['remaining'], 'reward': r['cost'], 'dist': round(r['dist'])} for r in alloc]}
+                           'remaining': r['remaining'], 'reward': r['cost'], 'dist': _r(r['dist'])} for r in alloc]}
 
     def _name(self, a: Area, sid: str) -> str:
         r = self.con.execute('SELECT display_name FROM stores WHERE id=?', (sid,)).fetchone()
@@ -420,8 +499,24 @@ class Hub:
     def _store_card(self, a: Area, sid: str, origin: str, reward: float, free: int) -> dict:
         i = a.index[sid]
         d = float(a.dist[origin][i])
-        return {'store_id': sid, 'name': self._name(a, sid), 'free': int(free), 'walk_min': max(1, round(d / 67)),
-                'dist': round(d), 'reward': round(reward), 'lat': float(a.lat[i]), 'lon': float(a.lon[i])}
+        return {'store_id': sid, 'name': self._name(a, sid), 'free': int(free), 'walk_min': max(1, _r(d / 67)),
+                'dist': _r(d), 'reward': _r(reward), 'lat': float(a.lat[i]), 'lon': float(a.lon[i])}
+
+    def _enroute(self, area_key: str) -> dict:
+        """가게별 '오는 중' 손님 수: 1순위로 잡혀 있거나(offered) 코드를 받고 아직 안 온(chosen) 추천."""
+        out = {}
+        for r in self.con.execute(
+                "SELECT CASE WHEN status='chosen' THEN chosen_store ELSE held_store END AS sid, COUNT(*) AS n "
+                "FROM offers WHERE area=? AND status IN ('offered','chosen') GROUP BY sid", (area_key,)):
+            if r['sid']:
+                out[r['sid']] = r['n']
+        return out
+
+    def _room(self, a: Area, part, free, enroute: dict, sid: str, extra: int = 0) -> bool:
+        """지금 이 가게로 한 팀 더 보내도 되나: 참여·영업 중이고, 빈 테이블 − 오는 중 손님 > 0.
+        회차를 연 뒤 사장님이 만석·마감을 입력했으면 남은 배정이 있어도 보내지 않는다."""
+        i = a.index[sid]
+        return bool(part[i]) and int(free[i]) - enroute.get(sid, 0) + extra > 0
 
     def offers(self, session: str, origin: str) -> dict:
         a = self.area_of_origin(origin)
@@ -435,8 +530,10 @@ class Hub:
             w = self.current_wave(a.key)
             size, free, part, _ = self.capacity(a)
             cards, held = [], None
+            enroute = self._enroute(a.key)
             if w and w['reward_on']:
-                rows = self.con.execute('SELECT * FROM alloc WHERE wave_id=? AND remaining>0', (w['id'],)).fetchall()
+                rows = [r for r in self.con.execute('SELECT * FROM alloc WHERE wave_id=? AND remaining>0', (w['id'],))
+                        if self._room(a, part, free, enroute, r['store_id'])]
                 if rows:
                     first = max(rows, key=lambda r: (r['remaining'], -r['cost'], -r['dist']))
                     rest = sorted((r for r in rows if r['store_id'] != first['store_id']),
@@ -445,13 +542,16 @@ class Hub:
                         cards.append(self._store_card(a, r['store_id'], origin, r['cost'],
                                                       free[a.index[r['store_id']]]))
                     held = first['store_id']
-            else:
-                cand = np.flatnonzero(part & (free > 0))
+            if not cards and (not (w and w['reward_on']) or self.booth):
+                # 보상 끈 회차, 또는 부스 모드에서 배정이 잠깐 동났을 때: 자연 선택 효용 상위 3곳(보상 0원)
+                cand = np.array([i for i in np.flatnonzero(part & (free > 0))
+                                 if self._room(a, part, free, enroute, a.ids[i])], dtype=int)
                 if len(cand):
                     u = E.utility(size[cand].astype(float), a.dist[origin][cand], self.p)
                     for i in cand[np.argsort(-u)[:3]]:
                         cards.append(self._store_card(a, a.ids[i], origin, 0, free[i]))
             oid = secrets.token_urlsafe(9)
+            on = bool(held) if cards else bool(w and w['reward_on'])   # 부스 대체 추천은 보상 없음
             with self.tx():
                 if held:
                     self.con.execute('UPDATE alloc SET remaining=remaining-1 WHERE wave_id=? AND store_id=?',
@@ -460,7 +560,7 @@ class Hub:
                     'INSERT INTO offers(id, session, wave_id, area, origin, stores, reward_on, held_store, hold_until, '
                     'status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                     (oid, session, w['id'] if w else None, a.key, origin, json.dumps(cards, ensure_ascii=False),
-                     int(bool(w and w['reward_on'])), held, now + self.cfg.hold_s if held else None,
+                     int(on), held, now + self.cfg.hold_s if held else None,
                      'offered' if cards else 'empty', now))
                 if cards:
                     self.emit('offer', a.key, {'offer_id': oid, 'held': held, 'wave_id': w['id'] if w else None})
@@ -497,6 +597,11 @@ class Hub:
             cards = {c['store_id']: c for c in json.loads(o['stores'])}
             if store_id not in cards:
                 raise HubError(422, 'not_offered', '추천에 없는 가게')
+            a = self.areas[o['area']]
+            _, free, part, _ = self.capacity(a)
+            mine = 1 if store_id == o['held_store'] else 0        # 내가 잡아 둔 자리는 '오는 중'에서 빼고 본다
+            if not self._room(a, part, free, self._enroute(a.key), store_id, extra=mine):
+                raise HubError(409, 'taken', '방금 자리가 찼어요. 다른 가게를 골라 주세요')
             now = self.now()
             with self.tx():
                 if o['reward_on'] and store_id != o['held_store']:
@@ -509,7 +614,8 @@ class Hub:
                 self.con.execute("UPDATE offers SET status='chosen', chosen_store=?, held_store=?, code=?, "
                                  'code_until=?, reward=? WHERE id=?',
                                  (store_id, store_id if o['reward_on'] else None, self._new_code(),
-                                  now + self.cfg.code_ttl_s, cards[store_id]['reward'] if o['reward_on'] else 0, oid))
+                                  now + (self.cfg.booth_code_ttl_s if self.booth else self.cfg.code_ttl_s),
+                                  cards[store_id]['reward'] if o['reward_on'] else 0, oid))
                 self.emit('choose', o['area'], {'offer_id': oid, 'store_id': store_id})
             return self.offer_view(oid)
 
@@ -559,6 +665,10 @@ class Hub:
             with self.tx():
                 self.con.execute('UPDATE offers SET status=?, done_at=? WHERE id=?',
                                  ('visited' if result == 'seated' else 'full', now, o['id']))
+                if self.booth and o['reward_on'] and o['held_store']:
+                    # 부스 모드: 손님이 먹고 나간 것으로 보고 그 자리를 회차 배정으로 돌려놓는다
+                    self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=?',
+                                     (o['wave_id'], o['held_store']))
                 if amount:
                     self.con.execute('INSERT INTO ledger(session, offer_id, store_id, wave_id, amount, ts) '
                                      'VALUES(?,?,?,?,?,?)', (o['session'], o['id'], store_id, o['wave_id'], amount, now))
@@ -586,7 +696,12 @@ class Hub:
         far = sum(1 for r in chose for c in json.loads(r['stores'])
                   if c['store_id'] == r['chosen_store'] and c['dist'] > self.cfg.far_m)
         paid = self.con.execute('SELECT COALESCE(SUM(amount),0) FROM ledger WHERE wave_id=?', (w['id'],)).fetchone()[0]
-        g, teams = self.cfg.group, max(w['teams'], 1)
+        # 회차를 연 뒤 콘솔에서 g를 바꿔도 이미 끝난 계산은 그 회차 값으로 본다(회차마다 파라미터를 저장해 둠)
+        try:
+            g = float(json.loads(w['params'] or '{}').get('group', self.cfg.group))
+        except (TypeError, ValueError):
+            g = self.cfg.group
+        teams = max(w['teams'], 1)
         gain = (w['loss_none'] - w['loss_with']) * g * self.cfg.ticket
         done = st.get('visited', 0) + st.get('full', 0)
         return {'wave': w['id'], 'reward_on': bool(w['reward_on']), 'people': w['people'], 'teams': w['teams'],
@@ -598,7 +713,7 @@ class Hub:
                 'visits': st.get('visited', 0), 'offers': len(rows), 'status': st}
 
     def board_stores(self, area_key: str) -> dict:
-        a = self.areas[area_key]
+        a = self.area(area_key)
         o = next(iter(a.origins))
         return {'area': area_key, 'name': a.name, 'origins': list(a.origins.values()),
                 'walk': self.cfg.walk, 'far_m': self.cfg.far_m,
@@ -606,7 +721,7 @@ class Hub:
                             'dist': round(float(a.dist[o][i]))} for i in range(len(a.ids))]}
 
     def board_state(self, area_key: str) -> dict:
-        a = self.areas[area_key]
+        a = self.area(area_key)
         size, free, part, fresh = self.capacity(a)
         w = self.current_wave(area_key)
         alloc = {}
@@ -633,7 +748,7 @@ class Hub:
         log = [dict(r) | {'payload': json.loads(r['payload'])} for r in self.con.execute(
             'SELECT id, ts, type, payload FROM events WHERE area=? ORDER BY id DESC LIMIT 30', (area_key,))]
         return {'area': area_key, 'now': self.now(), 'wave': self.wave_summary(w['id']) if w else None,
-                'kpi': self.kpis(area_key), 'stores': live, 'suggest': self.suggest_people(area_key),
+                'kpi': self.kpis(area_key), 'stores': live, 'suggest': self.suggest_view(area_key),
                 'population': {p: self.population(p) for p in a.places}, 'log': log,
                 'replay': self.replay_info(), 'moves': moves, 'series': self.series(a.event_place),
                 'name': a.name, 'last_collect': self.con.execute('SELECT MAX(ts) FROM population').fetchone()[0],
@@ -669,8 +784,24 @@ class Hub:
     def replay_info(self):
         return {'on': True, 'time': self.replay_time(), 'speed': self.replay[2]} if self.replay else {'on': False}
 
+    def area(self, key: str) -> 'Area':
+        a = self.areas.get(key)
+        if not a:
+            raise HubError(404, 'unknown_area', f'모르는 지역: {key} (있는 지역: {", ".join(self.areas)})')
+        return a
+
     def start_replay(self, rec_start: str, speed: float = 1.0) -> dict:
-        datetime.strptime(rec_start, '%Y-%m-%d %H:%M')
+        from .collector import norm_time
+        t = norm_time(rec_start)
+        if not t:
+            raise HubError(422, 'bad_time', f'재생 시작 시각을 읽을 수 없음: {rec_start} (예: 2026-12-18 22:50)')
+        rec_start = t
+        try:
+            speed = float(speed)
+        except (TypeError, ValueError):
+            speed = float('nan')
+        if not (0 < speed <= 120):
+            raise HubError(422, 'bad_speed', '재생 속도는 0보다 크고 120 이하')
         self.replay = (self.now(), rec_start, float(speed))
         self.emit('replay', None, self.replay_info())
         return self.replay_info()

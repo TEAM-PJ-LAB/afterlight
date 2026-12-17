@@ -52,6 +52,10 @@ class Settings:
     # 운영
     hold_s: int = 120                    # 추천 1순위 임시 잡기
     code_ttl_s: int = 900                # 코드 유효 15분
+    booth: float = 0.0                   # 체험 부스 모드(1=켬): 방문 확인된 자리를 회차 배정으로 돌려놓아
+                                         # 참가자 수십 명이 한 회차에서 계속 체험. 코드 3분, 배정이 동나도 빈 화면 대신 근처 가게
+    booth_code_ttl_s: int = 180
+    max_people: int = 200000             # 회차 퇴장 인원 상한(오타 방지. 서울라이트 DDP 최대 실측이 수만 명대)
     far_m: float = 500.0                 # 분산률 기준 거리
     rate_per_10s: int = 120              # IP당 공개 요청 한도
     collector_url: str = 'http://openapi.seoul.go.kr:8088/{key}/json/citydata_ppltn/1/5/{place}'
