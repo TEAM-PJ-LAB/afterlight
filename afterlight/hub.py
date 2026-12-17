@@ -325,7 +325,10 @@ class Hub:
         self.con.execute('INSERT INTO events(ts, type, area, payload) VALUES(?,?,?,?)',
                          (self.now(), type_, area, json.dumps(payload, ensure_ascii=False)))
         for s in self.sinks:
-            s(type_, area, payload)
+            try:                               # 화면 알림이 실패해도 그 묶음(지급 등)은 확정되어야 한다
+                s(type_, area, payload)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---------- 가게 상태 ----------
     def _store_rows(self, area: Area) -> dict:
@@ -555,7 +558,7 @@ class Hub:
             raise HubError(422, 'bad_preset', f'모르는 시연 설정: {name} ({", ".join(self.PRESETS)})')
         a = self.area(area_key)
         prm, wave = self.PRESETS[name]
-        out = self.set_params(prm)
+        out = self.set_params(prm, reset=True)       # 리허설 중에 만진 다른 값(수락률·혼잡 기준 등)도 기본값으로
         return {'preset': name, 'params': out['values'],
                 'origin': next(iter(a.origins)) if wave['origin'] == 'first' else wave['origin'],
                 'people': wave['people']}
@@ -639,7 +642,8 @@ class Hub:
             after = free - plan2.sum(0)
             Dr = float(rest.sum())
             scen = {k: [E.predict_loss(teams, mix, free, k), E.predict_loss(Dr, rmix, after, k)] for k in (2, 3, 5)}
-            scen['2s'] = [E.predict_loss_stochastic(teams, mix, free), E.predict_loss_stochastic(Dr, rmix, after)]
+            scen['2s'] = [E.predict_loss_stochastic(teams, mix, free, parts=list(zip(dem, P))),
+                          E.predict_loss_stochastic(Dr, rmix, after, parts=list(zip(rest, P)))]
             planned_cost = float(sum(n * c for _, _, n, c, _ in rows))
             extra = {'tries': {str(k): {'loss_none': v[0], 'loss_with': v[1]} for k, v in scen.items()},
                      'walk': {o: self.walk_src.get((area_key, o), 'straight') for o in a.origins}}
@@ -664,7 +668,10 @@ class Hub:
                                      [(wid, a.ids[i], o, n, n, c, dd) for i, o, n, c, dd in rows])
             dbm.backup(self.con, self.cfg.backup_dir, f'afterlight_wave{wid}.db')
             out = self.wave_summary(wid)
-            self.emit('wave', area_key, out)
+            # 로그·SSE에는 요약만(배정표 전체를 넣으면 상황판이 갱신마다 수백 줄을 다시 풀었다)
+            self.emit('wave', area_key, {'id': out['id'], 'reward_on': out['reward_on'], 'people': out['people'],
+                                         'origin': out['origin'], 'stores': len({x['store_id'] for x in out['alloc']}),
+                                         'planned': sum(x['planned'] for x in out['alloc'])})
             return out
 
     def _loss_fn(self):
@@ -695,11 +702,15 @@ class Hub:
         w = self.con.execute('SELECT * FROM waves WHERE id=?', (wid,)).fetchone()
         a = self.areas[w['area']]
         alloc = self.con.execute('SELECT * FROM alloc WHERE wave_id=? ORDER BY cost, dist', (wid,)).fetchall()
+        # 가게 이름은 한 번에(배정 가게마다 따로 묻던 것: S1에서 회차·상황판 갱신마다 약 300번)
+        shown = {r['id']: r['display_name'] for r in self.con.execute(
+            'SELECT id, display_name FROM stores WHERE area=? AND display_name IS NOT NULL', (w['area'],))}
+        nm = lambda sid: shown.get(sid) or a.names[a.index[sid]]
         return {'id': wid, 'area': w['area'], 'origin': w['origin'], 'started_at': w['started_at'],
                 'people': w['people'], 'teams': w['teams'], 'comply': w['comply'], 'reward_on': bool(w['reward_on']),
                 'loss_none': w['loss_none'], 'loss_with': w['loss_with'], 'unmet': w['unmet'],
                 'planned_cost': w['planned_cost'], 'closed': w['closed_at'] is not None,
-                'alloc': [{'store_id': r['store_id'], 'origin': r['origin'], 'name': self._name(a, r['store_id']),
+                'alloc': [{'store_id': r['store_id'], 'origin': r['origin'], 'name': nm(r['store_id']),
                            'planned': r['planned'], 'remaining': r['remaining'], 'reward': r['cost'],
                            'dist': _r(r['dist'])} for r in alloc],
                 'extra': json.loads(w['extra'] or '{}') if 'extra' in w.keys() else {}}

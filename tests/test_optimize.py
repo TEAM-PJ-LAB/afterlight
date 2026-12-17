@@ -397,3 +397,32 @@ def test_fuzz_stochastic_huge_demand_fast_and_same():
     # 먼 가게는 수요가 아주 커도 고르는 손님이 적어 자리가 남으므로 이탈 ≥ 수요 − 전체 자리. PRD 식 이상, 수요 이하
     assert 100000 - est.sum() - 1e-6 <= v <= 100000
     assert v >= E.predict_loss(100000, p, est) - 1e-6
+
+
+@pytest.mark.parametrize('seed', range(80))
+def test_batched_flow_is_optimal_with_ties(seed):
+    """묶어 보내기(바로 가는 경로를 연달아) 뒤에도 최적: 단가 동률이 많은 경우 포함, scipy 선형계획과 같은 최적값."""
+    linprog = pytest.importorskip('scipy.optimize').linprog
+    rng = np.random.default_rng(77000 + seed)
+    n_o, n = int(rng.integers(2, 5)), int(rng.integers(5, 250))
+    d = rng.uniform(0, 1700, (n_o, n))
+    c = np.round(np.vstack([E.reward_cost(d[i], P) for i in range(n_o)]) / 500) * 500     # 동률 많게
+    avail = rng.integers(0, 4, n)
+    need = rng.integers(0, int(avail.sum() / n_o) + 20, n_o)
+    plan, unmet = E.min_cost_assign(need, avail, c, d)
+    flow = min(int(need.sum()), int(avail.sum()))
+    assert plan.sum() == flow and (plan.sum(0) <= avail).all() and (plan.sum(1) + unmet == need).all()
+    if flow:
+        A_ub = [np.kron(np.eye(n_o)[i], np.ones(n)) for i in range(n_o)] + [np.kron(np.ones(n_o), np.eye(n)[j]) for j in range(n)]
+        res = linprog(c.ravel(), A_ub=A_ub, b_ub=list(need) + list(avail), A_eq=[np.ones(n_o * n)], b_eq=[flow],
+                      bounds=(0, None), method='highs')
+        assert float((plan * c).sum()) == pytest.approx(res.fun, abs=1e-6)
+
+
+def test_wave_event_payload_is_small(hub):
+    seen = []
+    hub.sinks.append(lambda t, a, p: seen.append((t, p)))
+    hub.apply_preset('s1', 'ddp')
+    hub.start_wave('ddp', people=6000)
+    ev = [p for t, p in seen if t == 'wave'][-1]
+    assert set(ev) == {'id', 'reward_on', 'people', 'origin', 'stores', 'planned'} and len(json.dumps(ev)) < 300

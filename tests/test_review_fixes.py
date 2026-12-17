@@ -106,3 +106,44 @@ def test_collector_schedule_under_daily_limit(monkeypatch):
     assert 'DDP(동대문디자인플라자)' in ev and '성수카페거리' in ev
     assert all(set(ev) & set(c) == set(ev) & set(collector.places(collector.Settings())) for c in calls)
     assert total < 1000, total
+
+
+# ---------- 두 번째 독립 검토 ----------
+def test_preset_resets_other_params(hub):
+    """리허설 중 만진 값(수락률·혼잡 기준)이 남아 S2가 빈 추천이 되던 문제."""
+    s2(hub)
+    hub.set_params({'comply': 0.02, 'thr': 0.9, 'k': 50.0})
+    hub.apply_preset('s2', 'ddp')
+    v = hub.params()['values']
+    assert v['comply'] == hub.defaults['comply'] and v['thr'] == hub.defaults['thr'] and v['k'] == hub.defaults['k']
+    w = hub.start_wave('ddp', people=5000)
+    assert w['reward_on'] and sum(x['planned'] for x in w['alloc']) == 10
+
+
+def test_stochastic_near_integer_and_nonnegative():
+    import numpy as np
+    from afterlight import engine as E
+    p = np.array([0.5, 0.5])
+    assert E.predict_loss_stochastic(2.999999999, p, np.array([1, 1])) == pytest.approx(E.predict_loss_stochastic(3, p, np.array([1, 1])))
+    assert E.predict_loss_stochastic(10, p, np.array([500, 500])) >= 0.0
+
+
+def test_stochastic_multi_origin_exact_split():
+    import numpy as np
+    from afterlight import engine as E
+    P = np.array([[1.0, 0.0], [0.0, 1.0]])
+    v = E._loss_after(E.predict_loss_stochastic, np.zeros((2, 2), int), np.zeros(2, int), np.array([5, 5]), P, np.array([5, 5]))
+    assert v == pytest.approx(0.0, abs=1e-9)
+
+
+def test_sink_failure_does_not_roll_back_payment(hub):
+    s2(hub)
+    hub.start_wave('ddp', people=5000)
+    o = hub.offers('pay', 'ddp')
+    c = hub.choose('pay', o['offer_id'], o['stores'][0]['store_id'])
+
+    def boom(*a):
+        raise RuntimeError('화면 알림 실패')
+    hub.sinks.append(boom)
+    hub.confirm_visit(c['chosen_store'], c['code'])
+    assert hub.con.execute('SELECT COUNT(*) FROM ledger').fetchone()[0] == 1

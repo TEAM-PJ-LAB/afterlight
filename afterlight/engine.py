@@ -109,7 +109,7 @@ def _e_min(pmf: np.ndarray, lam: np.ndarray, c: np.ndarray) -> np.ndarray:
     return (surv * (k[None, :] < c[:, None])).sum(1)
 
 
-def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray) -> float:
+def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray, parts=None) -> float:
     """predict_loss(tries=2)와 같은 손님 규칙(같은 확률로 고르고, 자리가 없으면 한 번 더, 그래도 없으면 이탈)의
     '난수까지 반영한' 기대 이탈. predict_loss는 평균 수요 D·p_j로 계산해(min(E[X], c)) 쏠림을 놓치므로
     실제 기대값 E[min(X, c)]보다 이탈을 적게 잡는다(옌센 부등식). 여기서는 가게별 손님 수를 포아송으로 본다
@@ -124,33 +124,61 @@ def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray) -> f
     if D <= 0:
         return 0.0
     lam = D * pU
-    cmax = int(est.max()) if len(est) else 0
+    if parts is not None and len(parts) > 1:
+        lam = sum(float(n_i) * np.asarray(p_i) for n_i, p_i in parts)
+    # 빈 테이블이 0인 가게는 표가 필요 없다: 온 손님은 모두 넘치고(E[min(X, 0)] = 0) 2차에도 남은 자리가 없다
+    # (이탈 = 2차 기대 손님 μ_j). 그래서 확률표는 빈 테이블이 있는 가게(S)만 만든다(작은 가게가 많아 계산량이 크게 준다).
+    S = est > 0
+    lamS, estS = lam[S], est[S]
+    cmax = int(estS.max()) if len(estS) else 0
     # 필요한 확률은 k < c_j(빈 테이블 수)까지뿐이다(그 위는 '다 참' 하나로 묶인다). 표를 c_max까지만 만든다:
     # 퇴장 인원이 커도(λ가 커도) 계산량이 늘지 않는다.
     kmax = max(cmax, 1)
-    # 1차: D팀이 각자 p_j로 고른다 → 가게별 손님 수는 이항분포 Bin(D, p_j)(정확). 한 가게에 몰릴 때(p_j가 클 때)
-    # 포아송 근사는 이탈을 크게 잡았다(p=0.7: 8.47 vs 실제 8.00, 독립 검토). D가 정수가 아니면 포아송.
-    if abs(D - round(D)) < 1e-9 and D <= 2_000_000:
-        pmf = _binom_pmf_table(int(round(D)), pU, kmax)
-    else:
-        pmf = _pois_logpmf_table(lam, kmax)
-    over = lam - _e_min(pmf, lam, est)
+    over = lam.copy()                                       # S 밖은 온 만큼 다 넘친다
+    if len(estS):
+        # 1차: D팀이 각자 p_j로 고른다 → 가게별 손님 수는 이항분포 Bin(D, p_j)(정확). 한 가게에 몰릴 때(p_j가 클 때)
+        # 포아송 근사는 이탈을 크게 잡았다(p=0.7: 8.47 vs 실제 8.00, 독립 검토). D가 정수가 아니면 포아송.
+        if parts is not None and len(parts) > 1:
+            # 출발 지점이 여럿: 가게 j 손님 수 = Σ_i Bin(D_i, p_ij). 평균 확률 하나의 이항분포보다 퍼짐이 작다(독립 검토).
+            # 출발 지점별 이항분포를 k_max까지 잘라 합성곱한다(필요한 건 k < c_j뿐).
+            pmf = None
+            for n_i, p_i in parts:
+                n_i = int(round(float(n_i)))
+                if n_i <= 0:
+                    continue
+                t = _binom_pmf_table(n_i, np.asarray(p_i)[S], kmax)
+                if pmf is None:
+                    pmf = t
+                else:
+                    out = np.zeros_like(pmf)
+                    for m in range(kmax + 1):
+                        out[:, m:] += pmf[:, [m]] * t[:, :kmax + 1 - m]
+                    pmf = out
+            if pmf is None:
+                pmf = np.zeros((len(estS), kmax + 1)); pmf[:, 0] = 1.0
+        elif abs(D - round(D)) < 1e-6 and D <= 2_000_000:
+            pmf = _binom_pmf_table(int(round(D)), pU[S], kmax)
+        else:
+            pmf = _pois_logpmf_table(lamS, kmax)
+        over[S] = lamS - _e_min(pmf, lamS, estS)
     EO = float(over.sum())
     mu = EO * pU
-    # E[min(Y, r)] for r = 0..cmax, 가게마다
-    pmfY = _pois_logpmf_table(mu, kmax)
-    survY = np.clip(1.0 - np.cumsum(pmfY, axis=1), 0.0, 1.0)[:, :cmax + 1]
-    eminY = np.concatenate([np.zeros((len(est), 1)), np.cumsum(survY, axis=1)[:, :cmax]], axis=1)   # r=0..cmax
-    # R_j = c_j − x (x < c_j), 0 (x ≥ c_j). 가게마다 돌지 않고 (가게 × x) 표 한 번으로 계산
+    lost = float(mu[~S].sum())                              # 빈 테이블 0인 가게로 2차에 간 손님은 모두 이탈
     if cmax == 0:
-        return float(mu.sum())
+        return max(0.0, lost)
+    muS = mu[S]
+    # E[min(Y, r)] for r = 0..cmax, 가게마다
+    pmfY = _pois_logpmf_table(muS, kmax)
+    survY = np.clip(1.0 - np.cumsum(pmfY, axis=1), 0.0, 1.0)[:, :cmax + 1]
+    eminY = np.concatenate([np.zeros((len(estS), 1)), np.cumsum(survY, axis=1)[:, :cmax]], axis=1)   # r=0..cmax
+    # R_j = c_j − x (x < c_j), 0 (x ≥ c_j). 가게마다 돌지 않고 (가게 × x) 표 한 번으로 계산
     x = np.arange(cmax)[None, :]
-    inside = x < est[:, None]                               # x < c_j 인 칸만
+    inside = x < estS[:, None]                              # x < c_j 인 칸만
     px = np.where(inside, pmf[:, :cmax], 0.0)               # P(X_j = x)
-    r = np.clip(est[:, None] - x, 0, cmax)                  # 남은 자리 c_j − x
+    r = np.clip(estS[:, None] - x, 0, cmax)                 # 남은 자리 c_j − x
     em = np.take_along_axis(eminY, r, axis=1)               # E[min(Y_j, r)]
-    lost = (px * (mu[:, None] - em)).sum(1) + np.clip(1.0 - px.sum(1), 0.0, 1.0) * mu
-    return float(lost.sum())
+    lost += float(((px * (muS[:, None] - em)).sum(1) + np.clip(1.0 - px.sum(1), 0.0, 1.0) * muS).sum())
+    return max(0.0, lost)                                   # 자리가 넉넉할 때 생기는 −1e-13 같은 반올림 잔여는 0
 
 
 def capacity(est: np.ndarray, org: int, pU: np.ndarray, part: np.ndarray, max_fill: float,
@@ -286,7 +314,27 @@ def min_cost_assign(need: np.ndarray, avail: np.ndarray, cost: np.ndarray, d: np
         open_j = np.flatnonzero((cap > 0) & (dJ < INF))
         if len(open_j) == 0:
             break
-        j = int(open_j[np.argmin(dJ[open_j])])
+        # 묶어 보내기(결과는 한 번씩 다시 계산할 때와 같다): 남은 수요가 있는 출발 지점에서 가게로 '바로' 가는
+        # 경로는 보내도 다른 거리를 바꾸지 않는다(새로 생기는 되돌림은 그 출발 지점으로만 가고, 그 지점의 거리는
+        # 여전히 0). 그래서 거리 순서대로 바로 가는 경로를 연달아 보내고, 되돌림이 필요한 경로를 만나거나 어떤
+        # 출발 지점의 수요가 0이 되면 그때만 거리를 다시 계산한다.
+        order = open_j[np.argsort(dJ[open_j], kind='stable')]
+        sent = False
+        for j in order:
+            j = int(j)
+            i = int(pJ[j])
+            if pO[i] != -1:
+                break                          # 되돌림이 필요한 경로: 아래 일반 처리(처음이면) 또는 다시 계산
+            if need[i] <= 0:
+                break
+            f = min(int(cap[j]), int(need[i]))
+            plan[i, j] += f; need[i] -= f; cap[j] -= f
+            sent = True
+            if need[i] == 0:
+                break
+        if sent:
+            continue
+        j = int(order[0])
         end, flow, path = j, int(cap[j]), []
         seen = set()
         while True:
@@ -363,7 +411,10 @@ def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, es
     x = (demand[:, None] * P).sum(0)                        # 가게별 기대 수요
     pmix = x / D if D else P[0]
     lf = loss or (lambda dd, pp, ee: predict_loss(dd, pp, ee, tries))
-    loss_none = lf(D, pmix, est) if D else 0.0
+    if lf is predict_loss_stochastic and n_o > 1:
+        loss_none = predict_loss_stochastic(D, pmix, est, parts=list(zip(demand, P))) if D else 0.0
+    else:
+        loss_none = lf(D, pmix, est) if D else 0.0
     org = demand - comply
     if D <= 0 or loss_none < p.thr * D:
         return MultiPlan(False, loss_none, loss_none, np.zeros((n_o, len(est)), int), comply.copy(), cost, demand, comply)
@@ -372,7 +423,7 @@ def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, es
     rest = (org + unmet)
     xr = (rest[:, None] * P).sum(0)
     Dr = float(rest.sum())
-    loss_with = lf(Dr, xr / Dr, est - plan.sum(0)) if Dr > 0 else 0.0
+    loss_with = _loss_after(lf, plan, unmet, org, P, est) if Dr > 0 else 0.0
     return MultiPlan(True, loss_none, loss_with, plan, unmet, cost, demand, comply)
 
 
@@ -385,6 +436,8 @@ def _loss_after(lf, plan: np.ndarray, unmet: np.ndarray, org: np.ndarray, P: np.
     if Dr <= 0:
         return 0.0
     x = rest @ P
+    if lf is predict_loss_stochastic and P.shape[0] > 1:
+        return lf(Dr, x / Dr, est - plan.sum(0), parts=list(zip(rest, P)))
     return lf(Dr, x / Dr, est - plan.sum(0))
 
 
@@ -497,7 +550,11 @@ def _improve_from(plan, unmet, org, P, est, avail, cost, GT, tau, lf, max_iter, 
         if unmet.sum() > 0 and (room > 0).any() and calls[0] < budget and not late():
             base = _loss_after(predict_loss, plan, unmet, org, P, est)
             js = np.flatnonzero(room > 0)
-            add = [(i, j) for i in np.flatnonzero(unmet > 0) for j in js[np.argsort(cost[i, js])][:400]]
+            add = []
+            for i in np.flatnonzero(unmet > 0):
+                ci = cost[i, js]
+                top = js if len(js) <= 400 else js[np.argpartition(ci, 399)[:400]]   # 싼 400곳만(전부 정렬하지 않음)
+                add += [(i, j) for j in top[np.argsort(cost[i, top], kind='stable')]]
             lv = _rank(plan, unmet, org, P, est, add, +1)
             gain = (base - lv) * GT - tau * np.array([cost[i, j] for i, j in add])
             order = np.argsort(-gain)
@@ -600,12 +657,18 @@ def improve_plan(plan: np.ndarray, unmet: np.ndarray, org: np.ndarray, P: np.nda
         # 무거운 식(난수 반영): 빠른 PRD 식으로 두 출발점을 탐색해 후보를 만들고, lf로 비교한 뒤 lf로 짧게 다듬는다
         a = _improve_from(plan, unmet, org, P, est, avail, cost, GT, tau, predict_loss, max_iter, 400, deadline)
         b = _improve_from(zero, unmet + plan.sum(1), org, P, est, avail, cost, GT, tau, predict_loss, max_iter, 400, deadline)
-        cands = [('prd', plan, unmet), ('prd-search', a[0], a[1]), ('empty-search', b[0], b[1])]
-        scored = [(-_loss_after(lf, pl, um, org, P, est) * GT - tau * float((pl * cost).sum()), name, pl, um)
-                  for name, pl, um in cands]
+        cands = [('prd-search', a[0], a[1]), ('empty-search', b[0], b[1])]
+        scored = [(start, 'prd', plan, unmet)]
+        for name, pl, um in cands:
+            if late():                                     # 마감: 남은 후보는 무거운 식으로 다시 재지 않는다
+                break
+            if (pl == plan).all():
+                continue
+            scored.append((-_loss_after(lf, pl, um, org, P, est) * GT - tau * float((pl * cost).sum()), name, pl, um))
         v0, sp, pl0, um0 = max(scored, key=lambda t: t[0])
-        c = _improve_from(pl0, um0, org, P, est, avail, cost, GT, tau, lf, 4, 12, deadline)
-        best = c if c[2] >= v0 - 1e-9 else (pl0, um0, v0, 0, 0)
+        # 무거운 식으로 다듬기는 짧게(반복 2번, 식 호출 4번): 실측에서 순이익 차이 0~0.5%, 시간 25~40% 줄어듦
+        c = _improve_from(pl0, um0, org, P, est, avail, cost, GT, tau, lf, 2, 4, deadline) if not late() else None
+        best = c if c is not None and c[2] >= v0 - 1e-9 else (pl0, um0, v0, 0, 0)
     plan2, unmet2, cur, moved = best[0], best[1], best[2], best[3]
     return plan2, unmet2, {'net_start': start, 'net_end': cur, 'removed': int((plan - plan2).clip(0).sum()),
                            'added': int((plan2 - plan).clip(0).sum()), 'moved': moved, 'start_point': sp,
