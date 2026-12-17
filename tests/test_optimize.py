@@ -194,7 +194,8 @@ def test_o5_kpi_range_and_measured_accept(hub, clock):
     clock.t += hub.cfg.hold_s + 1
     hub.expire()
     k = hub.kpis('ddp')
-    assert set(k['range']) == {'2', '3', '5'}
+    assert set(k['range']) == {'2', '2s', '3', '5'}
+    assert r_ok(k)
     assert k['range']['2']['sales_per_won'] == pytest.approx(k['sales_per_won'])      # 2번 = 기준값
     lo, hi = k['sales_per_won_range']
     assert lo <= k['sales_per_won'] <= hi
@@ -307,3 +308,55 @@ def test_o8_night_open_estimate_and_hub(cfg, clock, tmp_path):
 def test_o8_without_file_unchanged(hub):
     a = hub.areas['ddp']
     assert (a.night_q == 1.0).all() and hub.night_src is None
+
+
+
+def r_ok(k):
+    """난수 반영(2s)은 같은 규칙(2번)의 PRD 식보다 이탈이 적지 않다(옌센)."""
+    return k['range']['2s']['loss_rate_none'] >= k['range']['2']['loss_rate_none'] - 1e-9
+
+
+# ---------- O9 난수 반영 기대 이탈 ----------
+def _mc(D, p, est, rng, runs):
+    out = np.empty(runs)
+    for r in range(runs):
+        f = est.astype(int).copy()
+        x = rng.multinomial(D, p); t = np.minimum(x, f); f -= t; rem = int((x - t).sum())
+        y = rng.multinomial(rem, p); out[r] = rem - np.minimum(y, f).sum()
+    return out.mean(), out.std() / np.sqrt(runs)
+
+
+@pytest.mark.parametrize('seed', range(12))
+def test_o9_stochastic_matches_simulation(seed):
+    """가게가 많은(각 p_j가 작은) 현실 규모에서 몬테카를로와 수요의 0.5%p 안. PRD 식보다 늘 가깝다."""
+    rng = np.random.default_rng(100 + seed)
+    n = 400
+    size = rng.integers(2, 30, n).astype(float); est = rng.integers(0, 8, n); d = rng.uniform(0, 1500, n)
+    p = E.natural_probs(size, d, P)
+    D = int(est.sum() * rng.uniform(0.4, 1.4))
+    m, se = _mc(D, p, est, rng, 1500)
+    st = E.predict_loss_stochastic(D, p, est)
+    prd = E.predict_loss(D, p, est)
+    assert abs(st - m) <= max(0.005 * D, 4 * se), (st, m, se)
+    assert abs(st - m) <= abs(prd - m) + 4 * se
+    assert st >= prd - 1e-9                                  # 쏠림을 반영하면 이탈은 늘면 늘지 줄지 않는다
+
+
+def test_o9_stochastic_edge_cases():
+    p = np.array([0.5, 0.5]); 
+    assert E.predict_loss_stochastic(0, p, np.array([1, 1])) == 0.0
+    assert E.predict_loss_stochastic(10, p, np.array([0, 0])) == pytest.approx(10.0)      # 자리가 없으면 전부 이탈
+    assert E.predict_loss_stochastic(3, p, np.array([500, 500])) == pytest.approx(0.0, abs=1e-9)
+    big = E.predict_loss_stochastic(50000, np.full(10, 0.1), np.full(10, 30))           # λ가 커도 넘치지 않음
+    assert np.isfinite(big) and big == pytest.approx(50000 - 300, rel=1e-3)
+
+
+def test_o9_loss_model_switch(hub):
+    demo_stores(hub, n=5, total=10, used=6, dist=650)
+    a = hub.start_wave('ddp', people=3000)
+    hub.set_params({'loss_model': 'stochastic'})
+    b = hub.start_wave('ddp', people=3000)
+    assert b['loss_none'] > a['loss_none']
+    assert b['loss_none'] == pytest.approx(b['extra']['tries']['2s']['loss_none'])
+    with pytest.raises(HubError):
+        hub.set_params({'loss_model': 'magic'})

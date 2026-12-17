@@ -46,6 +46,7 @@ class Settings:
     comply: float = 0.5                  # 안내 수락률 (가정)
     alpha: float = 0.3                   # 퇴장 인원 중 근처에서 먹고 갈 비율 (가정, 근거 수치 없음)
     reward_mode: str = 'auto'            # auto(혼잡 연동) 또는 always(분산 모드)
+    loss_model: str = 'prd'              # 이탈 계산: prd(PRD 식, 평균 수요) / stochastic(손님 수 흔들림까지 반영한 기대값)
     virtual_part: float = 0.0            # 가상 참여율. S1 실측 기록 때만 0.2
     ticket: float = 34671 / 2            # 1인 객단가(원), 기획안
 

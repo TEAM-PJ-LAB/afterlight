@@ -65,6 +65,15 @@
         "id": "splanet",
         "name": "상상플래닛 성수",
         "at": "center"
+      },
+      {
+        "id": "seongsu3",
+        "name": "성수역 3번 출구",
+        "lonlat": [
+          127.056917,
+          37.544153
+        ],
+        "_src": "OpenStreetMap railway=subway_entrance ref=3"
       }
     ],
     "places": [

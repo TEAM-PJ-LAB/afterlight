@@ -30,6 +30,7 @@ PARAMS = {'max_fill': (0.0, 1.0), 'k': (0.0, 100.0), 'd0': (0.0, 2000.0), 'cap':
           'thr': (0.0, 1.0), 'alpha': (0.0, 1.0), 'group': (1.0, 10.0), 'comply': (0.0, 1.0),
           'virtual_part': (0.0, 1.0), 'booth': (0.0, 1.0)}
 MODES = ('auto', 'always')
+LOSS_MODELS = ('prd', 'stochastic')     # 이탈 계산: PRD 식(평균 수요) / 난수 반영 기대값
 
 
 class HubError(Exception):
@@ -108,7 +109,7 @@ class Area:
 class Hub:
     def __init__(self, cfg: Settings, clock=time.time):
         self.cfg, self.now = cfg, clock
-        self.defaults = {k: getattr(cfg, k) for k in (*PARAMS, 'reward_mode')}
+        self.defaults = {k: getattr(cfg, k) for k in (*PARAMS, 'reward_mode', 'loss_model')}
         self._load_params()
         self.min_clock = datetime.strptime(cfg.min_clock, '%Y-%m-%d %H:%M').replace(tzinfo=KST).timestamp()
         self.lock = threading.RLock()
@@ -210,7 +211,8 @@ class Hub:
 
     def params(self) -> dict:
         return {'values': {k: getattr(self.cfg, k) for k in self.defaults}, 'defaults': dict(self.defaults),
-                'ranges': {k: list(r) for k, r in PARAMS.items()}, 'modes': list(MODES)}
+                'ranges': {k: list(r) for k, r in PARAMS.items()}, 'modes': list(MODES),
+                'choices': {'reward_mode': list(MODES), 'loss_model': list(LOSS_MODELS)}}
 
     def set_params(self, changes: dict, reset: bool = False) -> dict:
         new = dict(self.defaults) if reset else {k: getattr(self.cfg, k) for k in self.defaults}
@@ -218,6 +220,11 @@ class Hub:
             if k == 'reward_mode':
                 if v not in MODES:
                     raise HubError(422, 'bad_param', f'reward_mode는 {MODES} 중 하나')
+                new[k] = v
+                continue
+            if k == 'loss_model':
+                if v not in LOSS_MODELS:
+                    raise HubError(422, 'bad_param', f'loss_model은 {LOSS_MODELS} 중 하나')
                 new[k] = v
                 continue
             if k not in PARAMS:
@@ -496,7 +503,7 @@ class Hub:
             rows = []                                          # (가게 i, 출발 지점, 배정, 단가, 거리)
             if origin != '*':
                 d = a.dist[origin]
-                w = E.plan_wave(teams, comply, sz, free, d, part, p, rounding='nearest')
+                w = E.plan_wave(teams, comply, sz, free, d, part, p, rounding='nearest', loss=self._loss_fn())
                 on, loss_none, loss_with, unmet = w.on, w.loss_none, w.loss_with, w.unmet
                 rows = [(i, origin, int(w.plan[i]), float(w.cost[i]), float(d[i])) for i in np.flatnonzero(w.plan)]
                 pU = E.natural_probs(sz, d, p)
@@ -504,12 +511,14 @@ class Hub:
                 after = free - w.plan
                 scen = {k: [E.predict_loss(teams, pU, free, k), E.predict_loss(org_left, pU, after, k)]
                         for k in (2, 3, 5)}
+                scen['2s'] = [E.predict_loss_stochastic(teams, pU, free),
+                              E.predict_loss_stochastic(org_left, pU, after)]
             else:
                 oids = list(a.origins)
                 dem = self._split(teams, oids, a)
                 com = self._split(comply, oids, a, weights=dem)
                 D = np.vstack([a.dist[o] for o in oids])
-                m = E.plan_wave_multi(dem, com, sz, free, D, part, p, rounding='nearest')
+                m = E.plan_wave_multi(dem, com, sz, free, D, part, p, rounding='nearest', loss=self._loss_fn())
                 on, loss_none, loss_with, unmet = m.on, m.loss_none, m.loss_with, int(m.unmet.sum())
                 for k_, o in enumerate(oids):
                     rows += [(i, o, int(m.plan[k_, i]), float(m.cost[k_, i]), float(D[k_, i]))
@@ -521,6 +530,8 @@ class Hub:
                 after = free - m.plan.sum(0)
                 scen = {k: [E.predict_loss(teams, mix, free, k), E.predict_loss(float(rest.sum()), rmix, after, k)]
                         for k in (2, 3, 5)}
+                scen['2s'] = [E.predict_loss_stochastic(teams, mix, free),
+                              E.predict_loss_stochastic(float(rest.sum()), rmix, after)]
             planned_cost = float(sum(n * c for _, _, n, c, _ in rows))
             extra = {'tries': {str(k): {'loss_none': v[0], 'loss_with': v[1]} for k, v in scen.items()},
                      'walk': {o: self.walk_src.get((area_key, o), 'straight') for o in a.origins}}
@@ -540,6 +551,9 @@ class Hub:
             out = self.wave_summary(wid)
             self.emit('wave', area_key, out)
             return out
+
+    def _loss_fn(self):
+        return E.predict_loss_stochastic if self.cfg.loss_model == 'stochastic' else None
 
     def _split(self, total: int, oids: list, a: 'Area', weights=None) -> np.ndarray:
         """total을 출발 지점별로 나눈다. weights가 없으면 설정의 share(없으면 똑같이). 합은 정확히 total

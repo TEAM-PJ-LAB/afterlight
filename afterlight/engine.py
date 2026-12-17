@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -73,6 +74,60 @@ def predict_loss(demand: float, pU: np.ndarray, est: np.ndarray, tries: int = 2)
     return rem
 
 
+def _pois_logpmf_table(lam: np.ndarray, kmax: int) -> np.ndarray:
+    """가게별 포아송(λ_j) 확률표 P(X_j = k), k = 0..kmax. 로그로 계산해 λ가 커도 넘치지 않는다."""
+    k = np.arange(kmax + 1)
+    lg = np.array([math.lgamma(x + 1) for x in k])
+    lam = np.maximum(np.asarray(lam, dtype=float), 1e-300)
+    return np.exp(-lam[:, None] + k[None, :] * np.log(lam)[:, None] - lg[None, :])
+
+
+def _e_min(pmf: np.ndarray, lam: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """E[min(X, c)] = Σ_{k<c} P(X > k)  (X ~ 포아송 λ, 가게마다 c가 다름)."""
+    cdf = np.cumsum(pmf, axis=1)
+    surv = np.clip(1.0 - cdf, 0.0, 1.0)                   # P(X > k)
+    k = np.arange(pmf.shape[1])
+    return (surv * (k[None, :] < c[:, None])).sum(1)
+
+
+def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray) -> float:
+    """predict_loss(tries=2)와 같은 손님 규칙(같은 확률로 고르고, 자리가 없으면 한 번 더, 그래도 없으면 이탈)의
+    '난수까지 반영한' 기대 이탈. predict_loss는 평균 수요 D·p_j로 계산해(min(E[X], c)) 쏠림을 놓치므로
+    실제 기대값 E[min(X, c)]보다 이탈을 적게 잡는다(옌센 부등식). 여기서는 가게별 손님 수를 포아송으로 본다
+    (가게가 많고 각 p_j가 작으면 다항분포의 주변분포 ≈ 포아송).
+
+      1차: X_j ~ Po(D p_j),  넘침 O = Σ (X_j − c_j)+,  E[O] = Σ (λ_j − E[min(X_j, c_j)])
+      2차: Y_j ~ Po(E[O] p_j), 남은 자리 R_j = c_j − min(X_j, c_j),  이탈 = Σ E[(Y_j − R_j)+]
+           E[(Y − r)+] = μ − E[min(Y, r)],  R_j의 분포는 X_j의 분포에서 바로 나온다.
+    2차에서 O를 기대값으로 두는 근사가 남는다(몬테카를로와 비교해 검증)."""
+    est = np.asarray(est, dtype=int)
+    D = float(demand)
+    if D <= 0:
+        return 0.0
+    lam = D * pU
+    cmax = int(est.max()) if len(est) else 0
+    kmax = int(max(cmax, np.max(lam) + 12 * math.sqrt(np.max(lam) + 1) + 12))
+    pmf = _pois_logpmf_table(lam, kmax)
+    over = lam - _e_min(pmf, lam, est)
+    EO = float(over.sum())
+    mu = EO * pU
+    # E[min(Y, r)] for r = 0..cmax, 가게마다
+    pmfY = _pois_logpmf_table(mu, max(cmax, int(np.max(mu) + 12 * math.sqrt(np.max(mu) + 1) + 12)))
+    survY = np.clip(1.0 - np.cumsum(pmfY, axis=1), 0.0, 1.0)[:, :cmax + 1]
+    eminY = np.concatenate([np.zeros((len(est), 1)), np.cumsum(survY, axis=1)[:, :cmax]], axis=1)   # r=0..cmax
+    # R_j = c_j − x (x < c_j), 0 (x ≥ c_j)
+    lost = 0.0
+    for j in range(len(est)):
+        c = int(est[j])
+        if c <= 0:
+            lost += mu[j]
+            continue
+        px = pmf[j, :c]                                     # P(X = x), x = 0..c−1  → R = c − x
+        r = c - np.arange(c)
+        lost += float((px * (mu[j] - eminY[j, r])).sum()) + float(max(0.0, 1.0 - px.sum())) * mu[j]
+    return float(lost)
+
+
 def capacity(est: np.ndarray, org: int, pU: np.ndarray, part: np.ndarray, max_fill: float,
              rounding: str = 'sim2'):
     """(avail, reserve).
@@ -122,20 +177,21 @@ class WavePlan:
 
 def plan_wave(demand: int, comply: int, size: np.ndarray, est: np.ndarray, d: np.ndarray,
               part: np.ndarray, p: Params, cost: np.ndarray | None = None,
-              order: np.ndarray | None = None, rounding: str = 'sim2') -> WavePlan:
+              order: np.ndarray | None = None, rounding: str = 'sim2', loss=None) -> WavePlan:
     """한 회차의 결정. est는 가게별 빈 자리(정수), part는 안내 가능 가게(참여·영업 중)."""
     est = np.asarray(est, dtype=int)
     cost = reward_cost(d, p) if cost is None else cost
     order = fill_order(cost, d) if order is None else order
     pU = natural_probs(size, d, p)
-    loss_none = predict_loss(demand, pU, est)
+    loss = loss or predict_loss                      # 기본: PRD 식. 허브 'loss_model=stochastic'이면 난수 반영 식
+    loss_none = loss(demand, pU, est)
     org = demand - comply
     if demand <= 0 or loss_none < p.thr * demand:
         return WavePlan(demand, comply, loss_none, False, np.zeros(len(est), int), comply, cost,
                         loss_with=loss_none, reserve=np.zeros(len(est), int))
     avail, reserve = capacity(est, org, pU, part, p.max_fill, rounding)
     plan, unmet = assign(comply, avail, order)
-    loss_with = predict_loss(org + unmet, pU, est - plan)
+    loss_with = loss(org + unmet, pU, est - plan)
     return WavePlan(demand, comply, loss_none, True, plan, unmet, cost, loss_with=loss_with, reserve=reserve)
 
 
@@ -159,6 +215,14 @@ def min_cost_assign(need: np.ndarray, avail: np.ndarray, cost: np.ndarray, d: np
     연속 최단 증가 경로법: 남은 그래프(출발 지점→가게는 비용 +w, 이미 보낸 몫은 가게→출발 지점 비용 −w)에서
     벨만-포드로 가장 싼 경로를 찾아 병목만큼 보낸다. 되돌림 경로 덕분에 '먼저 보낸 출발 지점이 싼 가게를
     차지해서 전체가 비싸지는' 일을 바로잡는다. 출발 지점이 1곳이면 assign(정렬 배정)과 같은 결과."""
+    full_avail = np.asarray(avail, dtype=int)
+    live = np.flatnonzero(full_avail > 0)
+    if len(live) < full_avail.size:
+        # 자리가 0인 가게는 해에 영향이 없다: 배정 가능한 가게만으로 풀고 제자리에 돌려놓는다(같은 최적해, 계산량↓)
+        sub, left = min_cost_assign(need, full_avail[live], np.asarray(cost)[:, live], np.asarray(d)[:, live])
+        out = np.zeros((cost.shape[0], full_avail.size), dtype=int)
+        out[:, live] = sub
+        return out, left
     n_o, n_s = cost.shape
     w = np.asarray(cost, float) + np.asarray(d, float) * 1e-6
     plan = np.zeros((n_o, n_s), dtype=int)
@@ -246,7 +310,7 @@ def fair_min_cost_assign(need: np.ndarray, avail: np.ndarray, cost: np.ndarray, 
 
 
 def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, est: np.ndarray, d: np.ndarray,
-                    part: np.ndarray, p: Params, rounding: str = 'nearest', tries: int = 2) -> MultiPlan:
+                    part: np.ndarray, p: Params, rounding: str = 'nearest', tries: int = 2, loss=None) -> MultiPlan:
     """출발 지점이 여럿인 한 회차. d는 (출발 지점 수, 가게 수) 도보 거리.
 
     자연 선택은 출발 지점마다 따로(p_ij ∝ exp(ln size_j − d_ij/λ)), 가게별 기대 수요는 그 합.
@@ -260,7 +324,8 @@ def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, es
     D = int(demand.sum())
     x = (demand[:, None] * P).sum(0)                        # 가게별 기대 수요
     pmix = x / D if D else P[0]
-    loss_none = predict_loss(D, pmix, est, tries) if D else 0.0
+    lf = loss or (lambda dd, pp, ee: predict_loss(dd, pp, ee, tries))
+    loss_none = lf(D, pmix, est) if D else 0.0
     org = demand - comply
     if D <= 0 or loss_none < p.thr * D:
         return MultiPlan(False, loss_none, loss_none, np.zeros((n_o, len(est)), int), comply.copy(), cost, demand, comply)
@@ -273,5 +338,5 @@ def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, es
     rest = (org + unmet)
     xr = (rest[:, None] * P).sum(0)
     Dr = float(rest.sum())
-    loss_with = predict_loss(Dr, xr / Dr, est - plan.sum(0), tries) if Dr > 0 else 0.0
+    loss_with = lf(Dr, xr / Dr, est - plan.sum(0)) if Dr > 0 else 0.0
     return MultiPlan(True, loss_none, loss_with, plan, unmet, cost, demand, comply)
