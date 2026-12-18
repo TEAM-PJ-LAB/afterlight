@@ -21,6 +21,8 @@ class Settings:
     public_url: str = ''                 # QR에 넣을 고정 공개 주소(터널). 비우면 임시 터널 주소, 그것도 없으면 요청 주소
     tunnel_metrics: str = 'http://127.0.0.1:20241'  # cloudflared 지표 서버(임시 터널 주소 확인용)
     admin_token: str = ''                # 비우면 data/secrets.json에 만들어 둔다
+    session_key: str = ''                # 시민 쿠키 서명 키. 비우면: 관리자 토큰이 secrets.json에서 왔으면 같은 파일에
+                                         # 따로 만들어 둔다(관리자 토큰을 바꿔도 시민 코드 유지), 직접 줬으면 그 토큰에서 만든다
     params_path: str = ''                # 콘솔에서 바꾼 파라미터. 비우면 data/params.json
     min_clock: str = '2026-12-17 00:00'  # 서버 시계가 이보다 이르면(KST) 회차를 열지 않는다
 
@@ -85,8 +87,15 @@ class Settings:
             self.seoul_key = os.environ.get('SEOUL_API_KEY', '')
         if not self.params_path:
             self.params_path = os.path.join(self.data_dir, 'params.json')
-        if not self.admin_token:
+        self._admin_from_file = not self.admin_token
+        if self._admin_from_file:
             self.admin_token = self._secret('admin_token')
+
+    def cookie_key(self) -> str:
+        """시민 쿠키 서명 키(서버를 켤 때만 부른다: 그냥 Settings()로는 secrets.json을 건드리지 않게)."""
+        if self.session_key:
+            return self.session_key
+        return self._secret('session_key') if self._admin_from_file else 'admin:' + self.admin_token
 
     def _secret(self, name: str) -> str:
         path = os.path.join(self.data_dir, 'secrets.json')

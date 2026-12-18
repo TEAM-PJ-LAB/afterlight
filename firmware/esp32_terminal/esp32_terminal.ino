@@ -33,8 +33,12 @@ void ledLoop() {
 }
 
 // ---------- 버튼(50ms 떨림 방지) ----------
+// 버튼은 따로 도는 작업(btnTask)이 5ms마다 읽어 presses 대기열에 넣는다. 예전에는 loop()에서 읽어서,
+// 허브에 보내는 동안(응답 대기 최대 2초 + 공개 주소 재시도 + mDNS 1초) 누른 버튼이 사라졌다.
 struct Btn { uint8_t pin; int8_t delta; bool last; uint32_t at; };
 static Btn btns[2] = {{PIN_PLUS, 1, true, 0}, {PIN_MINUS, -1, true, 0}};
+static QueueHandle_t presses;          // btnTask → loop(): 누른 버튼의 delta(+1/−1)
+static volatile bool dropped = false;   // 대기열이 넘쳐 버린 누름이 있었다(LED는 loop()에서)
 // 못 보낸 누름을 플래시에 둔다: 전원이 꺼졌다 켜져도 이어서 보낸다
 void saveQueue() {
   prefs.putBytes("q", q, sizeof(q));
@@ -57,11 +61,22 @@ void press(int8_t d) {
   saveQueue();
   lastTry = 0;                                         // 바로 보낸다
 }
-void buttonLoop() {
-  for (auto &b : btns) {
-    bool v = digitalRead(b.pin);
-    if (v != b.last && millis() - b.at > 50) { b.at = millis(); b.last = v; if (!v) press(b.delta); }
+void btnTask(void *) {
+  for (;;) {
+    for (auto &b : btns) {
+      bool v = digitalRead(b.pin);
+      if (v != b.last && millis() - b.at > 50) {
+        b.at = millis(); b.last = v;
+        if (!v && xQueueSend(presses, &b.delta, 0) != pdTRUE) dropped = true;   // 64개가 밀리면(거의 없음)
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
   }
+}
+void buttonLoop() {                    // 쌓인 누름을 순서대로 플래시 대기열로 옮긴다(플래시 쓰기는 이 작업에서만)
+  int8_t d;
+  while (xQueueReceive(presses, &d, 0) == pdTRUE) press(d);
+  if (dropped) { dropped = false; blink(3); }
 }
 
 // ---------- HTTP ----------
@@ -132,6 +147,8 @@ void pollLoop() {
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_PLUS, INPUT_PULLUP); pinMode(PIN_MINUS, INPUT_PULLUP); pinMode(PIN_LED, OUTPUT);
+  presses = xQueueCreate(64, sizeof(int8_t));
+  xTaskCreatePinnedToCore(btnTask, "btn", 2048, nullptr, 2, nullptr, ARDUINO_RUNNING_CORE);   // loop()보다 높은 우선순위
   prefs.begin("afterlight", false);
   lastSeq = prefs.getUInt("seq", 0);
   loadQueue();
@@ -144,6 +161,7 @@ void setup() {
 void loop() {
   buttonLoop();
   sendLoop();
+  buttonLoop();                        // 보내는 동안 눌린 것을 바로 대기열에(다음 보내기에 포함)
   pollLoop();
   if (WiFi.status() != WL_CONNECTED) online = false;
   ledLoop();

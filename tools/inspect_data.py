@@ -49,20 +49,33 @@ def main(argv=None) -> int:
         print(f'없음: {src}')
         return 1
     seen, ex = Counter(), {}
-    kinds, bad = Counter(), []
+    kinds, bad, unknown = Counter(), [], []
+    nrows = nfc = 0
+    skipped: dict = {}
     with tempfile.TemporaryDirectory() as tmp:
         for fp in load_data.unpack(src, tmp):
-            kinds[load_data.kind_of(fp)] += 1
-            if load_data.kind_of(fp) != 'population':
+            k = load_data.kind_of(fp)
+            kinds[k] += 1
+            if k == 'unknown' and len(unknown) < 5:
+                unknown.append((os.path.relpath(fp, tmp) if fp.startswith(tmp) else os.path.basename(fp),
+                                load_data.WHY.get(fp), load_data.peek(fp)))
+            if k != 'population':
                 continue
             try:
                 for o in collector.load_bytes(fp, open(fp, 'rb').read()):
                     walk(o, '', seen, ex)
+                    for r in collector.parse(o, skipped=skipped):   # 실제로 읽히는 행 수(필드 이름만 보지 않는다)
+                        nrows += 1
+                        nfc += bool(r['fcst'])
             except (OSError, ValueError) as e:
                 bad.append(f'{os.path.basename(fp)}: {e}')
     print(f'[파일] {src}: ' + ', '.join(f'{k} {n}개' for k, n in kinds.items()))
     for b in bad[:5]:
         print(f'  못 읽음: {b}')
+    for name, why, lines in unknown:
+        print(f'  ? 모르는 형식: {name}' + (f' ({why})' if why else ''))
+        for ln in lines:
+            print(f'      | {ln}')
     groups = defaultdict(list)
     for p in sorted(seen):
         leaf = p.split('.')[-1].replace('[]', '').upper()
@@ -76,8 +89,12 @@ def main(argv=None) -> int:
             print(f'  {p}  ×{seen[p]}  예: {ex.get(p, "")}')
         if len(ps) > 40:
             print(f'  … {len(ps) - 40}개 더')
+    print(f'\n[실제로 읽히는 인구 행] {nrows}건, 그중 서울시 예측이 든 행 {nfc}건')
+    for why, (n, e) in sorted(skipped.items(), key=lambda x: -x[1][0]):
+        print(f'  ! 버려지는 행 {n}건: {why} (예 {e})')
     print('\n판단:')
-    print('  백테스트: ' + ('가능(인구·예측 있음)' if groups.get('인구') and groups.get('예측') else '불가(예측 필드 없음)'))
+    print('  백테스트: ' + ('가능(인구·예측이 든 행이 읽힘)' if nfc else
+                         '불가(인구 행이 하나도 안 읽힘)' if not nrows else '불가(예측이 든 행이 없음)'))
     print('  α 추정: ' + ('상권·결제 후보 필드 있음 → 위 이름과 서울시 명세를 대조해 분석 코드 작성'
                         if groups.get('상권·결제(후보)') else '불가(상권·결제 필드 없음)'))
     return 0

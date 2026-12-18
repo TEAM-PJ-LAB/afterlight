@@ -47,10 +47,42 @@ def _num(v):
 _TIME_RE = re.compile(r'(\d{4})[-/.]?(\d{1,2})[-/.]?(\d{1,2})[ T]*(\d{1,2}):?(\d{2})(?::?\d{2})?')
 
 
+_YMDH_RE = re.compile(r'(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[ T]?([01]\d|2[0-3])|[ T]+(\d))')
+_MDY_RE = re.compile(r'(\d{1,2})/(\d{1,2})/(\d{4})[ T]+(\d{1,2}):(\d{2})(?::\d{2})?')
+_AMPM_RE = re.compile(r'(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\.?\s*(오전|오후|AM|PM|am|pm)\s*(\d{1,2}):(\d{2})(?::\d{2})?')
+
+
 def norm_time(v) -> str | None:
-    """여러 시각 표기를 KST 'YYYY-MM-DD HH:MM'으로. 모르면 None."""
+    """여러 시각 표기를 KST 'YYYY-MM-DD HH:MM'으로. 모르면 None.
+
+    10자리 숫자는 유닉스 초와 'YYYYMMDDHH'가 겹친다. 20으로 시작하는 유닉스 초는 2033-05-18 이후라
+    20YYMMDDHH로 읽히는 10자리는 날짜·시로 본다(2026년 유닉스 초는 17억대).
+    """
     if v is None or v == '':
         return None
+    if isinstance(v, str):
+        m = _YMDH_RE.fullmatch(v.strip())                # 2026121723, 20261217 23, 20261217 0
+        if m:
+            y, mo, d, h2, h1 = m.groups()
+            try:
+                return datetime(int(y), int(mo), int(d), int(h2 or h1)).strftime('%Y-%m-%d %H:%M')
+            except ValueError:
+                return None
+        m = _MDY_RE.fullmatch(v.strip())                 # 엑셀로 다시 저장한 12/01/2026 20:05 (월/일/년)
+        if m:
+            mo, d, y, h, mi = map(int, m.groups())
+            try:
+                return datetime(y, mo, d, h, mi).strftime('%Y-%m-%d %H:%M')
+            except ValueError:
+                return None
+        m = _AMPM_RE.fullmatch(v.strip())                # 2026-12-01 오후 8:05
+        if m:
+            y, mo, d, ap, h, mi = m.groups()
+            h = int(h) % 12 + (12 if ap in ('오후', 'PM', 'pm') else 0)
+            try:
+                return datetime(int(y), int(mo), int(d), h, int(mi)).strftime('%Y-%m-%d %H:%M')
+            except ValueError:
+                return None
     if isinstance(v, (int, float)) or (isinstance(v, str) and re.fullmatch(r'\d{10}(\d{3})?(\.\d+)?', v.strip())):
         t = float(v)
         if t > 1e12:
@@ -131,7 +163,9 @@ def _fcst_list(f):
     return f if isinstance(f, list) else []
 
 
-def parse(obj, known: list[str] | None = None, alias: dict[str, str] | None = None) -> list[dict]:
+def parse(obj, known: list[str] | None = None, alias: dict[str, str] | None = None,
+          skipped: dict | None = None) -> list[dict]:
+    """skipped를 주면 버린 행을 이유별로 센다: {'이유': [건수, 첫 예]}."""
     rows = []
     for r in _find(obj):
         fc = []
@@ -144,10 +178,20 @@ def parse(obj, known: list[str] | None = None, alias: dict[str, str] | None = No
         t, lo, hi = norm_time(r.get('PPLTN_TIME')), _num(r.get('AREA_PPLTN_MIN')), _num(r.get('AREA_PPLTN_MAX'))
         if hi is None:
             hi = lo
-        if r.get('AREA_NM') and t and lo is not None and lo >= 0:
-            rows.append({'place': canon_place(str(r['AREA_NM']).strip(), known or [], alias), 'ppltn_time': t,
-                         'pmin': min(lo, hi), 'pmax': max(lo, hi), 'congest': r.get('AREA_CONGEST_LVL'),
-                         'fcst': sorted(fc, key=lambda x: x['time'])})
+        why = ('장소 이름(AREA_NM) 없음' if not r.get('AREA_NM') else
+               '시각(PPLTN_TIME)을 못 읽음' if not t else
+               '인구(AREA_PPLTN_MIN)가 숫자가 아님(* 가림 등)' if lo is None else
+               '인구가 음수' if lo < 0 else None)
+        if why:
+            if skipped is not None:
+                e = skipped.setdefault(why, [0, None])
+                e[0] += 1
+                if e[1] is None:
+                    e[1] = {k: r.get(k) for k in ('AREA_NM', 'PPLTN_TIME', 'AREA_PPLTN_MIN')}
+            continue
+        rows.append({'place': canon_place(str(r['AREA_NM']).strip(), known or [], alias), 'ppltn_time': t,
+                     'pmin': min(lo, hi), 'pmax': max(lo, hi), 'congest': r.get('AREA_CONGEST_LVL'),
+                     'fcst': sorted(fc, key=lambda x: x['time'])})
     return rows
 
 
@@ -217,8 +261,11 @@ def load_bytes(name: str, b: bytes) -> list:
         except ET.ParseError as e:
             raise ValueError(f'xml: {e}') from e
         return [{root.tag: _xml_to_obj(root)}]
-    if low.endswith('.csv'):
-        return [list(csv.DictReader(io.StringIO(text)))]
+    if low.endswith('.csv'):                            # 영문 열 이름은 대문자로(area_nm → AREA_NM)
+        rd = csv.reader(io.StringIO(text))
+        head = [c.strip().lstrip('\ufeff') for c in next(rd, [])]
+        head = [c.upper() if c.isascii() else c for c in head]
+        return [[dict(zip(head, row)) for row in rd if any(x.strip() for x in row)]]
     try:
         return [json.loads(text)]
     except ValueError:
@@ -236,10 +283,12 @@ def load_bytes(name: str, b: bytes) -> list:
 
 
 # ---------- 저장 ----------
-def save(con, rows: list[dict], ts: float) -> int:
+def save(con, rows: list[dict], ts: float, replace: bool = False) -> int:
+    """같은 장소·시각이 이미 있으면 기본은 그대로 둔다. replace면 새 값으로 바꾼다."""
     n = 0
+    verb = 'INSERT OR REPLACE' if replace else 'INSERT OR IGNORE'
     for r in rows:
-        n += con.execute('INSERT OR IGNORE INTO population(place, ppltn_time, ts, pmin, pmax, congest, fcst) '
+        n += con.execute(verb + ' INTO population(place, ppltn_time, ts, pmin, pmax, congest, fcst) '
                          'VALUES(?,?,?,?,?,?,?)', (r['place'], r['ppltn_time'], ts, r['pmin'], r['pmax'], r['congest'],
                                                    json.dumps(r['fcst'], ensure_ascii=False))).rowcount
     return n
@@ -313,13 +362,21 @@ def collect_once(cfg: Settings, con, only: list[str] | None = None) -> dict:
     return result
 
 
-def import_dir(cfg: Settings, con, path: str, dry: bool = False) -> dict:
-    """폴더(또는 파일 하나)의 원본을 모두 넣고 무엇이 들어갔는지 돌려준다."""
+def import_dir(cfg: Settings, con, path: str, dry: bool = False, replace: bool = False) -> dict:
+    """폴더(또는 파일 하나)의 원본을 모두 넣고 무엇이 들어갔는지 돌려준다.
+
+    replace가 아니면 이미 있는 장소·시각은 그대로 두고, 값이 다른 것은 'conflict'로 센다.
+    """
     known, alias = known_places(cfg)
     files = [path] if os.path.isfile(path) else [
         os.path.join(r, f) for r, _d, fs in os.walk(path) for f in sorted(fs) if not f.startswith('.')]
-    st = {'files': 0, 'unread': [], 'empty': 0, 'rows': 0, 'inserted': 0, 'places': defaultdict(list), 'unknown': set()}
+    st = {'files': 0, 'unread': [], 'empty': 0, 'rows': 0, 'inserted': 0, 'places': defaultdict(list), 'unknown': set(),
+          'skipped': {}, 'conflict': 0, 'conflict_ex': None}
     for fp in sorted(files):
+        if fp.lower().endswith(('.xlsx', '.xls')):
+            st['files'] += 1
+            st['unread'].append(f'{os.path.basename(fp)}: 엑셀 파일은 못 읽는다. 엑셀에서 "CSV UTF-8"로 저장해 넣는다')
+            continue
         if not fp.lower().endswith(EXTS + ('.gz', '.zip')):
             continue
         st['files'] += 1
@@ -328,7 +385,7 @@ def import_dir(cfg: Settings, con, path: str, dry: bool = False) -> dict:
         except (OSError, ValueError, zipfile.BadZipFile) as e:
             st['unread'].append(f'{os.path.relpath(fp, path) if os.path.isdir(path) else fp}: {e}')
             continue
-        rows = [r for o in objs for r in parse(o, known, alias)]
+        rows = [r for o in objs for r in parse(o, known, alias, st['skipped'])]
         if not rows:
             st['empty'] += 1
             continue
@@ -337,14 +394,22 @@ def import_dir(cfg: Settings, con, path: str, dry: bool = False) -> dict:
             st['places'][r['place']].append(r['ppltn_time'])
             if known and r['place'] not in known:
                 st['unknown'].add(r['place'])
+        for r in rows:
+            old = con.execute('SELECT pmin, pmax FROM population WHERE place=? AND ppltn_time=?',
+                              (r['place'], r['ppltn_time'])).fetchone()
+            if old is not None and (old[0], old[1]) != (r['pmin'], r['pmax']):
+                st['conflict'] += 1
+                if st['conflict_ex'] is None:
+                    st['conflict_ex'] = f"{r['place']} {r['ppltn_time']}: DB {old[0]}~{old[1]}, 파일 {r['pmin']}~{r['pmax']}"
         if not dry:
             con.execute('BEGIN')
             try:
-                st['inserted'] += save(con, rows, os.path.getmtime(fp))
+                st['inserted'] += save(con, rows, os.path.getmtime(fp), replace)
                 con.execute('COMMIT')
             except Exception:
                 con.execute('ROLLBACK')
                 raise
+    st['replaced'] = replace
     st['places'] = {p: {'rows': len(ts), 'from': min(ts), 'to': max(ts)} for p, ts in st['places'].items()}
     st['unknown'] = sorted(st['unknown'])
     st['missing'] = [p for p in known if p not in st['places']]
@@ -359,8 +424,18 @@ def print_import(st: dict, dry: bool) -> None:
         print('  받은 값이 없는 장소: ' + ', '.join(st['missing']))
     if st['unknown']:
         print('  설정에 없는 장소 이름은 config/areas.json "_place_alias"에 {"받은 이름": "설정 이름"}으로 적으면 맞춰진다')
+    skipped = sum(v[0] for v in st['skipped'].values())
+    if skipped:
+        print(f"  ! 버린 행 {skipped}건(전체 행의 {skipped / max(1, st['rows'] + skipped) * 100:.0f}%):")
+        for why, (n, ex) in sorted(st['skipped'].items(), key=lambda x: -x[1][0]):
+            print(f'    {why}: {n}건, 예 {ex}')
+    if st['conflict']:
+        print(f"  ! DB에 이미 있는 장소·시각인데 값이 다른 것 {st['conflict']}건(예 {st['conflict_ex']}). "
+              + ('(시험이라 DB는 그대로)' if dry else '파일 값으로 바꿨다' if st.get('replaced')
+                 else '그대로 두었다. 파일 값으로 바꾸려면 --replace'))
     if st['empty']:
-        print(f"  인구 값이 없는 파일 {st['empty']}개(오류 응답일 수 있음)")
+        print(f"  인구 값이 없는 파일 {st['empty']}개(오류 응답이거나 형식이 다름. "
+              "필요한 열: AREA_NM, PPLTN_TIME, AREA_PPLTN_MIN. 생활인구 집계 파일은 이 도구로 못 넣는다)")
     for u in st['unread'][:10]:
         print(f'  못 읽은 파일: {u}')
     if len(st['unread']) > 10:
@@ -372,10 +447,10 @@ def main(argv: list[str]) -> int:
     con = dbm.connect(cfg.db_path)
     if argv[:1] == ['import']:
         if len(argv) < 2:
-            print('사용법: python -m afterlight.collector import 폴더 [--dry]', file=sys.stderr)
+            print('사용법: python -m afterlight.collector import 폴더 [--dry] [--replace]', file=sys.stderr)
             return 2
         dry = '--dry' in argv
-        st = import_dir(cfg, con, argv[1], dry=dry)
+        st = import_dir(cfg, con, argv[1], dry=dry, replace='--replace' in argv)
         print_import(st, dry)
         return 0 if st['rows'] else 1
     if not cfg.seoul_key:

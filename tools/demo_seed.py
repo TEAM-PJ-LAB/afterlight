@@ -5,7 +5,8 @@
 
 S2 기본값(12/18 다시 맞춤, docs/ENGINE.md 12장): 실제 도보 거리에서 퇴장 5,000명, 도보 900m 가게 5곳,
 빈 테이블 3개. 이탈 계산·배분 방식 네 가지, 퇴장 ±15%, 사장님 입력 ±1에서 모두 보상 켬·5곳 배정·
-1순위 5명 모두 다름·보상 1원당 증분 매출 2원 이상(가장 비관적인 가정에서도 2.47원).
+1순위 5명 모두 다름·보상 1원당 증분 매출 점추정 2원 이상(모델 추정, 다시 고르는 횟수 5번이면 2.47원.
+다른 가정에 대한 민감도는 docs/ENGINE.md 13장).
 """
 from __future__ import annotations
 
@@ -55,8 +56,11 @@ def main():
         if a.device_token:
             body['token'] = a.device_token
         r = call(a.base, a.token, 'POST', '/api/admin/devices', body)
-        print(f"단말 {a.device} → {pick[0]['name']}  토큰: {r['token']}")
-        if not a.device_token:
+        if r.get('kept'):
+            print(f"단말 {a.device} → {pick[0]['name']}  토큰은 그대로(이미 등록된 단말, config.h 바꿀 필요 없음)")
+        else:
+            print(f"단말 {a.device} → {pick[0]['name']}  토큰: {r['token']}")
+        if not a.device_token and not r.get('kept'):
             print('!! 단말 토큰이 새로 발급됐다. 예전 토큰은 이제 거절된다(단말 LED가 빠르게 계속 깜빡임).')
             print('!! config.h의 DEVICE_TOKEN을 위 토큰으로 바꾸고 펌웨어를 다시 올리거나,')
             print('!! 다음부터는 --device-token <config.h의 값> 으로 실행해 토큰을 고정할 것.')

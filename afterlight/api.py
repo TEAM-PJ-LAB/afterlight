@@ -5,12 +5,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import io
 import json
 import math
 import os
 import re
 import secrets
+import signal
 import time
 import urllib.request
 from collections import defaultdict, deque
@@ -32,9 +35,37 @@ class Broker:
 
     def __init__(self):
         self.subs: set[asyncio.Queue] = set()
+        self.closing = False
+        self.loop: asyncio.AbstractEventLoop | None = None   # lifespan에서 정함
 
     def publish(self, type_: str, area: str | None, payload: dict):
+        """허브 이벤트를 구독자에게. 회차 시작·가게 등록처럼 스레드에서 처리한 요청도 여기로 오는데,
+        asyncio 큐는 스레드 안전하지 않으므로 그때는 이벤트 루프에 넘겨서 넣는다."""
         msg = json.dumps({'type': type_, 'area': area, 'data': payload, 'ts': time.time()}, ensure_ascii=False)
+        loop = self.loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is None or running is loop or loop.is_closed():
+            self._put(msg)
+        else:
+            loop.call_soon_threadsafe(self._put, msg)
+
+    def close(self):
+        """서버가 꺼질 때: 열린 스트림에 끝 신호를 넣는다. 안 그러면 uvicorn이 스트림이 끝나기를 계속 기다린다."""
+        self.closing = True
+        for q in list(self.subs):
+            try:
+                q.put_nowait(None)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(None)
+                except (asyncio.QueueEmpty, asyncio.QueueFull):
+                    pass
+
+    def _put(self, msg: str):
         for q in list(self.subs):
             try:
                 q.put_nowait(msg)
@@ -59,8 +90,34 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
                 except Exception:  # noqa: BLE001
                     pass
         task = asyncio.create_task(loop())
+        broker.loop = asyncio.get_running_loop()
+        # uvicorn은 종료 신호를 받으면 열린 연결이 끝나기를 기다린 뒤에야 lifespan 종료를 부른다. SSE는 스스로
+        # 끝나지 않으므로, uvicorn의 신호 처리기 앞에 스트림을 닫는 처리기를 끼운다(원래 처리기는 그대로 부른다).
+        aloop = asyncio.get_running_loop()
+        prev = {}
+
+        def _closer(signum, frame):
+            aloop.call_soon_threadsafe(broker.close)
+            p = prev.get(signum)
+            if callable(p):
+                p(signum, frame)
+            elif p == signal.SIG_DFL:              # uvicorn 밖에서 켠 경우: 원래 동작(종료)대로
+                signal.signal(signum, signal.SIG_DFL)
+                os.kill(os.getpid(), signum)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                prev[sig] = signal.getsignal(sig)
+                signal.signal(sig, _closer)
+            except (ValueError, OSError):          # 주 스레드가 아니면(테스트 클라이언트) 건너뛴다
+                prev.pop(sig, None)
         yield
+        broker.close()
         task.cancel()
+        for sig, p in prev.items():
+            try:
+                signal.signal(sig, p)
+            except (ValueError, OSError, TypeError):
+                pass
 
     app = FastAPI(title='AFTERLIGHT hub', docs_url='/api/docs', openapi_url='/api/openapi.json', lifespan=lifespan)
     app.state.hub, app.state.cfg, app.state.broker = hub, cfg, broker
@@ -106,6 +163,10 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     def health():
         return hub.health()
 
+    @app.get('/favicon.ico', include_in_schema=False)
+    def favicon():                                 # 브라우저가 저절로 찾는 아이콘: 404 대신 빈 응답(키오스크 콘솔·로그 깨끗하게)
+        return Response(status_code=204)
+
     @app.get('/api/qr.svg')
     def qr(d: str = Query(..., max_length=300)):
         import segno
@@ -117,14 +178,24 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     # 시민 요청은 가장 많이 몰린다(100명 동시). 파이에서는 웹 프레임워크의 요청 처리(스레드 넘기기, 응답 JSON 변환)가
     # 계산보다 훨씬 비싸서(저사양 실측: 허브 계산은 7%), 이 다섯 개는 이벤트 루프에서 바로 처리하고 JSON을 바로 보낸다.
     # 디스크 확정 기록이 없는 짧은 작업이라 루프를 오래 막지 않는다(지급·회차 같은 확정 기록은 그대로 스레드).
+    # 세션 쿠키는 허브가 서명해서 준다. 쿠키를 버리거나 아무 값을 만들어 보내는 요청이 추천마다 새 손님이 되어
+    # 1순위 자리를 2분씩 잡아 배정을 비우지 못하게, 추천(/api/offers)은 허브가 준 세션에만 새로 만든다.
+    # 서명 키는 운영자 토큰(data/secrets.json에 남음)에서 만들어 허브를 다시 켜도 손님 세션이 이어진다.
+    # 서명 키는 관리자 토큰과 따로 data/secrets.json에 둔다: 관리자 토큰을 바꿔도(유출 등) 시민의 코드가 사라지지 않게
+    skey = hashlib.sha256(b'al_sid:' + cfg.cookie_key().encode()).digest()
+
+    def _sign(tok: str) -> str:
+        return tok + '.' + hmac.new(skey, tok.encode(), hashlib.sha256).hexdigest()[:24]
+
     def _sid(req: Request) -> tuple[str, bool]:
         sid = req.cookies.get(COOKIE)
-        if not sid or len(sid) > 64:
-            return secrets.token_urlsafe(16), True
-        return sid, False
+        if (sid and len(sid) <= 64 and sid.isascii() and '.' in sid      # 비ASCII는 compare_digest가 TypeError
+                and hmac.compare_digest(_sign(sid.rsplit('.', 1)[0]), sid)):
+            return sid, False
+        return _sign(secrets.token_urlsafe(16)), True
 
-    def _reply(content, sid: str, new: bool) -> JSONResponse:
-        r = JSONResponse(content)
+    def _reply(content, sid: str, new: bool, status: int = 200) -> JSONResponse:
+        r = JSONResponse(content, status_code=status)
         if new:
             r.set_cookie(COOKIE, sid, max_age=86400, httponly=True, samesite='lax')
         return r
@@ -137,6 +208,10 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     @app.get('/api/offers')
     async def get_offers(req: Request, origin: str = Query(..., max_length=40)):
         sid, new = _sid(req)
+        if new:                                    # 쿠키를 받은 뒤 다시 요청하면 된다(시민 화면은 저절로 한 번 더)
+            hub.area_of_origin(origin)             # 없는 출구는 그대로 404
+            return _reply({'error': 'no_session', 'message': '쿠키(사이트 데이터)를 허용한 뒤 다시 열어 주세요'},
+                          sid, new, status=428)
         return _reply(hub.offers(sid, origin), sid, new)
 
     @app.post('/api/offers/{oid}/choose')
@@ -172,14 +247,19 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
         return hub.set_tables(s['id'], used=_int(body.get('used')), delta=_int(body.get('delta')),
                               total=_int(body.get('total')))
 
+    # 지급은 확정 기록(디스크 동기화)이라 이벤트 루프를 막지 않게 스레드에서 처리한다(async가 아님)
     @app.post('/api/store/visits')
-    async def store_visit(body: dict = Body(...), s=Depends(store)):
+    def store_visit(body: dict = Body(...), s=Depends(store)):
         return hub.confirm_visit(s['id'], str(body.get('code', '')).strip(), str(body.get('result', 'seated')))
 
     # ---------- 가게 단말(ESP32) ----------
     # 가게 단말·사장님 요청은 async로 받아 스레드 대기열을 건너뛴다: 붐빌 때도 1초 안에 반영(F8·F9)
     @app.post('/api/device/tables')
     async def device_tables(body: dict = Body(...), x_device_token: str = Header('')):
+        # 숫자를 통째로: {"used": 7} / {"total": 10} / 둘 다. 없으면 예전처럼 +1/−1(delta·seq)
+        if body.get('used') is not None or body.get('total') is not None:
+            return hub.device_set(str(body.get('device_id', '')), x_device_token,
+                                  _int(body.get('used')), _int(body.get('total')))
         return hub.device_tables(str(body.get('device_id', '')), x_device_token, _int(body.get('delta')) or 0,
                                  _int(body.get('seq')) or 0)
 
@@ -296,9 +376,11 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
         async def gen():
             try:
                 yield 'retry: 3000\n\n'
-                while True:
+                while not broker.closing:
                     try:
                         msg = await asyncio.wait_for(q.get(), timeout=15)
+                        if msg is None:                # 서버 종료: 브라우저는 retry 3초 뒤 다시 붙는다
+                            break
                         yield f'data: {msg}\n\n'
                     except asyncio.TimeoutError:
                         if await req.is_disconnected():

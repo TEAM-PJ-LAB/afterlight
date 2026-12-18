@@ -1,0 +1,5 @@
+# tools/lowspec/Dockerfile이 쓰는 파일만 보낸다(코드는 실행 때 읽기 전용으로 붙인다).
+# 없으면 .venv·data(DB)·.git까지 수백 MB를 보내다 끊긴다(12/19 실측: archive/tar missed writing).
+*
+!requirements-hub.txt
+!tools/lowspec/sitecustomize.py

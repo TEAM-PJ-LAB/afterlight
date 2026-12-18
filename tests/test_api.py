@@ -15,7 +15,10 @@ def start(client, people=6000):
 
 
 def new_citizen(client):
-    return TestClient(client.app, cookies={})
+    """시민 화면처럼: 허브가 준 세션 쿠키를 받은 뒤 추천을 요청한다(쿠키 없는 추천은 428)."""
+    c = TestClient(client.app, cookies={})
+    assert c.post('/api/session').status_code == 200
+    return c
 
 
 # ---------- T3 ----------
@@ -191,3 +194,29 @@ def test_reset_demo(client, hub):
     assert client.post('/api/admin/reset', headers=H).json()['ok']
     assert hub.con.execute('SELECT COUNT(*) FROM waves').fetchone()[0] == 0
     assert hub.con.execute('SELECT used_tables FROM stores WHERE id=?', (stores[0][0],)).fetchone()[0] == 7
+
+
+def test_device_sets_used_then_total(client, hub):
+    """ESP8266 단말: 처음엔 사용 중 수, 나중에 전체 테이블 수를 숫자로 보낸다."""
+    sid, _ = demo_stores(hub, n=1, used=4)[0]                       # 등록 시 전체 10
+    tok = client.post('/api/admin/devices', json={'device_id': 'esp8266-01', 'store_id': sid}, headers=H).json()['token']
+    D = {'X-Device-Token': tok}
+    post = lambda b: client.post('/api/device/tables', json={'device_id': 'esp8266-01', **b}, headers=D)
+    r = post({'used': 7}).json()
+    assert (r['total'], r['used'], r['free']) == (10, 7, 3)
+    r = post({'used': 7}).json()                                    # 같은 값 다시: 그대로
+    assert r['used'] == 7
+    r = post({'used': 12}).json()                                   # 전체보다 많음: 전체를 맞춰 빈자리 0
+    assert (r['total'], r['used'], r['free']) == (12, 12, 0)
+    r = post({'total': 15}).json()                                  # 나중에 진짜 전체 수
+    assert (r['total'], r['used'], r['free']) == (15, 12, 3)
+    r = post({'total': 8}).json()                                   # 전체가 줄면 사용 중은 잘린다
+    assert (r['total'], r['used']) == (8, 8)
+    r = post({'used': 2, 'total': 6}).json()
+    assert (r['total'], r['used'], r['free']) == (6, 2, 4)
+    assert post({'used': 9, 'total': 6}).status_code == 422
+    assert post({'total': 0}).status_code == 422
+    assert post({'used': -1}).status_code == 422
+    assert client.post('/api/device/tables', json={'device_id': 'esp8266-01', 'used': 3},
+                       headers={'X-Device-Token': 'wrong-token-xxxx'}).status_code == 401
+    assert post({'delta': 1, 'seq': 1}).json()['used'] == 3        # 예전 +1 방식도 그대로

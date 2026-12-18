@@ -38,6 +38,8 @@ TYPE_MAP = {
 
 
 def _read(path: str) -> list[dict]:
+    if path.lower().endswith(('.xlsx', '.xls')):
+        raise SystemExit(f'{path}: 엑셀 파일은 못 읽는다. 엑셀에서 "CSV UTF-8"로 저장해 넣는다')
     raw = open(path, 'rb').read()
     for enc in ('utf-8-sig', 'cp949', 'euc-kr'):
         try:
@@ -75,12 +77,18 @@ def estimate(rows: list[dict], gu: list[str] | None = None) -> dict:
     if not (kind and night and eve):
         raise SystemExit(f'필요한 열(서비스 업종, 17~21시·21~24시 매출)이 없음. 받은 열: {cols[:20]}…')
     sums: dict[str, list[float]] = {}
+    masked, bad = 0, []
     for r in rows:
         if gu and area and not any(g in (r.get(area) or '') for g in gu):
             continue
+        vals = [str(r[c] or '').replace(',', '').strip() for c in (night, eve)]
+        if '*' in vals:                                  # 비식별 처리로 가린 값: 세고 뺀다
+            masked += 1
+            continue
         try:
-            n, e = float(r[night] or 0), float(r[eve] or 0)
+            n, e = (float(v or 0) for v in vals)
         except ValueError:
+            bad.append({c: r[c] for c in (kind, night, eve)})
             continue
         s = sums.setdefault(r[kind].strip(), [0.0, 0.0])
         s[0] += n; s[1] += e
@@ -88,6 +96,10 @@ def estimate(rows: list[dict], gu: list[str] | None = None) -> dict:
     for k, (n, e) in sums.items():
         if e > 0:
             by_kind[k] = round(min(1.0, (n / 3) / (e / 4)), 3)
+    if bad:                                              # 숫자가 아닌 값: 형식이 다른 것이라 결과를 믿을 수 없다
+        raise SystemExit(f'매출 값이 숫자가 아닌 행 {len(bad)}개(예 {bad[0]}). 파일 형식을 확인한다')
+    if masked:
+        print(f'! 가려진 값(*) 행 {masked}개는 빼고 계산했다', file=sys.stderr)
     if not by_kind:
         raise SystemExit('업종별 값을 하나도 계산하지 못함')
     tot_n = sum(v[0] for v in sums.values()); tot_e = sum(v[1] for v in sums.values())

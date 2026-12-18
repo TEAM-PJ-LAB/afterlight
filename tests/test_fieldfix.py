@@ -193,8 +193,10 @@ def test_citizen_fast_path_sets_cookie_once(client, hub):
     demo_stores(hub)
     hub.start_wave('ddp', people=5000)
     from fastapi.testclient import TestClient
+    r0 = client.get('/api/offers?origin=ddp')                          # 처음: 세션 쿠키만 받고 428(추천은 안 만듦)
+    assert r0.status_code == 428 and 'al_sid' in r0.cookies
     r = client.get('/api/offers?origin=ddp')
-    assert r.status_code == 200 and 'al_sid' in r.cookies
+    assert r.status_code == 200 and 'al_sid' not in r.cookies
     r2 = client.get('/api/me')
     assert r2.status_code == 200 and r2.json()['offer']['offer_id'] == r.json()['offer_id']
     assert 'al_sid' not in r2.cookies                                     # 이미 있으면 다시 안 만든다

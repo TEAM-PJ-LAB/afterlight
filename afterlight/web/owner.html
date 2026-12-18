@@ -36,8 +36,8 @@
     <div class="row"><div class="name">방문 확인</div><div class="muted" id="incoming"></div></div>
     <div class="meta">손님 폰의 6자리 코드를 넣어 주세요.</div>
     <input class="codein" id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000">
-    <button class="btn" onclick="visit('seated')">자리 안내 완료</button>
-    <button class="btn ghost" onclick="visit('full')">자리가 없어 돌려보냄</button>
+    <button class="btn vb" onclick="visit('seated')">자리 안내 완료</button>
+    <button class="btn ghost vb" onclick="visit('full')">자리가 없어 돌려보냄</button>
     <div class="msg" id="msg"></div>
   </div>
 </div>
@@ -75,12 +75,16 @@ function msg(t, ok) { const m = $('msg'); m.textContent = t; m.className = 'msg 
 async function visit(result) {
   const code = $('code').value.replace(/\D/g, '');
   if (code.length !== 6) return msg('코드 6자리를 넣어 주세요', false);
+  // 두 번 누름: 첫 요청이 지급한 뒤 두 번째가 '이미 쓴 코드'를 띄우지 않게 요청 중에는 버튼을 막는다
+  const bs = document.querySelectorAll('.vb'); if (bs[0].disabled) return;
+  bs.forEach(b => b.disabled = true);
   try {
     const r = await api('/api/store/visits', {method: 'POST', body: JSON.stringify({code, result})});
     msg(result === 'seated' ? `확인됐어요. 손님에게 ${won(r.reward)} 지급` : '돌려보냄으로 기록했어요', true);
     $('code').value = '';
     if (result === 'seated') delta(1); else refresh();
   } catch (e) { msg(e.message, false); }
+  finally { bs.forEach(b => b.disabled = false); }
 }
 refresh(); setInterval(refresh, 5000);
 </script>

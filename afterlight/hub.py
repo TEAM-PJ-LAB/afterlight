@@ -458,18 +458,27 @@ class Hub:
     # ---------- 단말 ----------
     def bind_device(self, device_id: str, store_id: str, token: str | None = None) -> dict:
         """단말을 가게에 묶는다. token을 주면 그 값을 쓴다: 펌웨어 config.h의 DEVICE_TOKEN과 같게 두면
-        다시 묶어도 펌웨어를 다시 올릴 필요가 없다. 없으면 새로 뽑는다."""
+        다시 묶어도 펌웨어를 다시 올릴 필요가 없다. token 없이 이미 있는 단말을 다시 묶으면 토큰은 그대로 두고
+        가게만 바꾼다(예전에는 새 토큰을 뽑아, 콘솔에서 '단말 연결'을 누르는 순간 단말이 401로 끊겼다).
+        처음 묶는 단말에 token이 없으면 새로 뽑는다."""
         if token is not None and not re.fullmatch(r'[A-Za-z0-9_\-]{12,64}', token):
             raise HubError(422, 'bad_token', '단말 토큰은 영문·숫자·_·- 12~64자')
         with self.lock:
             if not self.con.execute('SELECT 1 FROM stores WHERE id=?', (store_id,)).fetchone():
                 raise HubError(404, 'unknown_store', '모르는 가게')
-            token = token or secrets.token_urlsafe(16)
+            old = self.con.execute('SELECT token_hash FROM devices WHERE id=?', (device_id,)).fetchone()
+            # 토큰 없이, 또는 같은 토큰으로 다시 묶으면 같은 단말이다: 토큰·seq 기록을 그대로 둔다(seq를 지우면
+            # 응답을 못 받아 다시 보낸 마지막 누름이 한 번 더 반영된다). 다른 토큰이면 새 단말로 보고 seq를 지운다.
+            kept = old is not None and (token is None or secrets.compare_digest(old['token_hash'], _h(token)))
             with self.tx(durable=True):
-                self.con.execute('INSERT INTO devices(id, token_hash, store_id) VALUES(?,?,?) '
-                                 'ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, '
-                                 'store_id=excluded.store_id, last_seq=-1', (device_id, _h(token), store_id))
-            return {'device_id': device_id, 'store_id': store_id, 'token': token}
+                if kept:
+                    self.con.execute('UPDATE devices SET store_id=? WHERE id=?', (store_id, device_id))
+                else:
+                    token = token or secrets.token_urlsafe(16)          # 처음 묶는 단말이거나 토큰이 바뀜
+                    self.con.execute('INSERT INTO devices(id, token_hash, store_id) VALUES(?,?,?) '
+                                     'ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, '
+                                     'store_id=excluded.store_id, last_seq=-1', (device_id, _h(token), store_id))
+            return {'device_id': device_id, 'store_id': store_id, 'token': token, 'kept': kept}   # 토큰 없이 유지면 None
 
     def _device(self, device_id: str, token: str):
         r = self.con.execute('SELECT * FROM devices WHERE id=?', (device_id,)).fetchone()
@@ -492,6 +501,29 @@ class Hub:
             with self.tx():
                 self._apply_tables(dev['store_id'], None, delta, None)
                 self.con.execute('UPDATE devices SET last_seq=?, seen_at=? WHERE id=?', (seq, self.now(), device_id))
+                return {**self._emit_tables(dev['store_id']), 'duplicate': False}
+
+    def device_set(self, device_id: str, token: str, used: int | None, total: int | None) -> dict:
+        """단말이 숫자를 통째로 보낸다(ESP8266 단말: 처음엔 사용 중 수, 나중에 전체 테이블 수).
+        같은 값을 다시 보내도 결과가 같으므로 seq 중복 검사는 하지 않는다.
+        사용 중만 왔는데 전체가 아직 없거나 더 작으면, 전체를 사용 중과 같게 둔다(빈자리 0 = 추천 안 함).
+        뒤에 진짜 전체 수가 오면 그때 빈자리가 생긴다. 전체만 줄면 사용 중은 전체로 잘린다."""
+        if used is None and total is None:
+            raise HubError(422, 'nothing_to_set', 'used나 total 중 하나는 보내야 함')
+        if used is not None and not 0 <= used <= 500:
+            raise HubError(422, 'bad_used', '사용 중은 0~500')
+        if total is not None and not 1 <= total <= 500:
+            raise HubError(422, 'bad_total', '전체 테이블 수는 1~500')
+        with self.lock:
+            dev = self._device(device_id, token)
+            r = self.con.execute('SELECT total_tables FROM stores WHERE id=?', (dev['store_id'],)).fetchone()
+            if total is None and used is not None and (not r['total_tables'] or used > r['total_tables']):
+                total = max(used, 1)
+            if total is not None and used is not None and used > total:
+                raise HubError(422, 'used_over_total', '사용 중은 전체 이하')
+            with self.tx():
+                self._apply_tables(dev['store_id'], used, None, total)
+                self.con.execute('UPDATE devices SET seen_at=? WHERE id=?', (self.now(), device_id))
                 return {**self._emit_tables(dev['store_id']), 'duplicate': False}
 
     def device_state(self, device_id: str, token: str) -> dict:
@@ -788,6 +820,13 @@ class Hub:
             if live:
                 return self.offer_view(live['id'])
             w = self.current_wave(a.key)
+            if w and not self.booth:
+                # 이 회차에 이미 방문 확인을 받은 세션은 보상 화면을 다시 보여 준다(새로고침마다 새 자리를 2분 잡고
+                # 보상을 또 받던 것). 부스 모드는 같은 폰으로 여러 번 체험하므로 예외
+                done = self.con.execute("SELECT id FROM offers WHERE session=? AND wave_id=? AND status='visited' "
+                                        'ORDER BY created_at DESC LIMIT 1', (session, w['id'])).fetchone()
+                if done:
+                    return self.offer_view(done['id'])
             size, free, part, _ = self.capacity(a)
             cards, held = [], None
             enroute = self._enroute(a.key)
@@ -833,9 +872,28 @@ class Hub:
         if not o:
             raise HubError(404, 'unknown_offer', '모르는 추천')
         a = self.areas[o['area']]
+        stores = json.loads(o['stores'])
+        if o['status'] == 'offered':
+            # 카드는 추천을 만든 때의 사진이다. 그 뒤 찬 가게는 '방금 찼어요'로 표시해 다시 누르지 않게 한다
+            # (choose와 같은 기준: 참여·영업, 빈 테이블 − 오는 중 > 0, 보상 회차의 다른 가게는 배정 남음)
+            _, free, part, _ = self.capacity(a)
+            enroute = self._enroute(a.key)
+            left = {}
+            if o['reward_on']:
+                ao = self._alloc_origin(o['wave_id'], o['origin'])
+                left = {r['store_id']: r['remaining'] for r in self.con.execute(
+                    'SELECT store_id, remaining FROM alloc WHERE wave_id=? AND origin=?', (o['wave_id'], ao))}
+            for c in stores:
+                sid, mine = c['store_id'], c['store_id'] == o['held_store']
+                i = a.index.get(sid)
+                room = int(free[i]) - enroute.get(sid, 0) + int(mine) if i is not None and part[i] else 0
+                if o['reward_on'] and not mine and left.get(sid, 0) <= 0:
+                    room = 0
+                c['free'] = max(0, room)
+                c['full'] = room <= 0
         return {'offer_id': o['id'], 'status': o['status'], 'reward_on': bool(o['reward_on']),
-                'area_name': a.name, 'origin_name': a.origins[o['origin']]['name'],
-                'stores': json.loads(o['stores']), 'hold_until': o['hold_until'], 'chosen_store': o['chosen_store'],
+                'area_name': a.name, 'origin_name': a.origins.get(o['origin'], {}).get('name', o['origin']),   # 데이터 교체로 출구가 바뀐 지난 추천
+                'stores': stores, 'hold_until': o['hold_until'], 'chosen_store': o['chosen_store'],
                 'code': o['code'] if o['status'] in ('chosen', 'visited') else None, 'code_until': o['code_until'],
                 'reward': o['reward'], 'server_time': self.now()}
 
@@ -931,8 +989,9 @@ class Hub:
             with self.tx(durable=True):
                 self.con.execute('UPDATE offers SET status=?, done_at=? WHERE id=?',
                                  ('visited' if result == 'seated' else 'full', now, o['id']))
-                if self.booth and o['reward_on'] and o['held_store']:
-                    # 부스 모드: 손님이 먹고 나간 것으로 보고 그 자리를 회차 배정으로 돌려놓는다
+                if self.booth and o['reward_on'] and o['held_store'] and result == 'seated':
+                    # 부스 모드: 손님이 먹고 나간 것으로 보고 그 자리를 회차 배정으로 돌려놓는다.
+                    # 자리 없어 돌려보낸(full) 가게는 돌려놓지 않는다(다음 손님도 같은 만석 가게로 가지 않게)
                     self.con.execute('UPDATE alloc SET remaining=remaining+1 WHERE wave_id=? AND store_id=? AND origin=?',
                                      (o['wave_id'], o['held_store'], self._alloc_origin(o['wave_id'], o['origin'])))
                 if amount:
@@ -971,10 +1030,12 @@ class Hub:
             for k, v in json.loads(w['extra'] or '{}').get('tries', {}).items():
                 gk = (v['loss_none'] - v['loss_with']) * self.cfg.ticket_team
                 rng[k] = {'loss_rate_none': v['loss_none'] / teams, 'loss_rate_with': v['loss_with'] / teams,
+                          'recovered': v['loss_none'] - v['loss_with'],
                           'sales_per_won': gk / w['planned_cost'] if w['planned_cost'] else None}
         except (TypeError, ValueError, KeyError, IndexError):
             rng = {}
         spw = [x['sales_per_won'] for x in rng.values() if x['sales_per_won'] is not None]
+        rec = [x['recovered'] for x in rng.values()]
         # 실측 수락률: 추천을 받고(가게 3곳) 끝난 사람 중 가게를 고른 비율. 가정값(수락률)과 나란히 보여 준다
         dec = self.con.execute("SELECT COUNT(*) AS n, SUM(chosen_store IS NOT NULL) AS c FROM offers "
                                "WHERE wave_id=? AND status NOT IN ('empty','offered')", (w['id'],)).fetchone()
@@ -983,6 +1044,11 @@ class Hub:
                 'far_share': far / len(chose) if chose else None,
                 'full_rate': st.get('full', 0) / done if done else None,
                 'reward_paid': paid, 'planned_cost': w['planned_cost'],
+                # 1원당 값을 읽는 법: 모델에서 안내 수락률(comply)은 보상액과 무관한 고정 가정이라, 되찾은 팀은
+                # 보상 단가를 바꿔도 그대로고 보상비만 바뀐다. 그래서 이 값은 보상의 효과가 아니라 정한 단가로
+                # 정해진다(실측: 5원/m 4.98원, 2.5원/m 9.96원). 되찾은 팀·증분 매출을 따로 낸다. PRD_CHANGES 22
+                'recovered_teams': w['loss_none'] - w['loss_with'], 'gain': gain,
+                'recovered_range': [min(rec), max(rec)] if rec else None,
                 'sales_per_won': gain / w['planned_cost'] if w['planned_cost'] else None,
                 'visits': st.get('visited', 0), 'offers': len(rows), 'status': st,
                 'range': rng, 'sales_per_won_range': [min(spw), max(spw)] if spw else None,

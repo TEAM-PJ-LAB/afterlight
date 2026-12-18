@@ -181,6 +181,12 @@ def predict_loss_stochastic(demand: float, pU: np.ndarray, est: np.ndarray, part
     return max(0.0, lost)                                   # 자리가 넉넉할 때 생기는 −1e-13 같은 반올림 잔여는 0
 
 
+def _half_up(v):
+    """PRD의 '반올림'(0.5는 올림). 45 × 0.7 = 31.4999…96 같은 부동소수 오차를 0.5로 본다(허브 _r와 같은 1e-9).
+    예전에는 이 오차로 31.5가 31이 됐다(테이블 1개, 빈 − 예약이 45·85·165… 같은 값에서만)."""
+    return np.floor(np.asarray(v, dtype=float) + 0.5 + 1e-9)
+
+
 def capacity(est: np.ndarray, org: int, pU: np.ndarray, part: np.ndarray, max_fill: float,
              rounding: str = 'sim2'):
     """(avail, reserve).
@@ -193,8 +199,8 @@ def capacity(est: np.ndarray, org: int, pU: np.ndarray, part: np.ndarray, max_fi
         reserve = np.minimum(est, np.ceil(org * pU).astype(int))
         cap = np.floor((est - reserve) * max_fill)
     elif rounding == 'nearest':
-        reserve = np.minimum(est, np.floor(org * pU + 0.5).astype(int))
-        cap = np.floor((est - reserve) * max_fill + 0.5)
+        reserve = np.minimum(est, _half_up(org * pU).astype(int))
+        cap = _half_up((est - reserve) * max_fill)
     else:
         raise ValueError(rounding)
     avail = np.where(part, cap.astype(int), 0)
@@ -389,10 +395,10 @@ def capacity_multi(est, org, P, part, max_fill, rounding='nearest') -> np.ndarra
     """출발 지점 여럿의 배정 상한: 예약 = min(빈, R(Σ_i 비수락_i × p_ij)), 상한 = R((빈 − 예약) × φ), 참여만."""
     est = np.asarray(est, dtype=int)
     r_x = (np.asarray(org)[:, None] * P).sum(0)
-    R = (lambda v: np.floor(v + 0.5)) if rounding == 'nearest' else np.ceil
+    R = _half_up if rounding == 'nearest' else np.ceil
     reserve = np.minimum(est, R(r_x).astype(int))
     capf = (est - reserve) * max_fill
-    return np.maximum(np.where(part, (np.floor(capf + 0.5) if rounding == 'nearest' else np.floor(capf)).astype(int), 0), 0)
+    return np.maximum(np.where(part, (_half_up(capf) if rounding == 'nearest' else np.floor(capf)).astype(int), 0), 0)
 
 
 def plan_wave_multi(demand: np.ndarray, comply: np.ndarray, size: np.ndarray, est: np.ndarray, d: np.ndarray,

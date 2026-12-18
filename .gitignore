@@ -17,3 +17,8 @@ data/inbox/*
 data/backup/
 data/.load_*/
 data/clock_offset.json
+verify_logs/
+
+# 개인 도구 설정·캐시
+.aura/
+.vscode/

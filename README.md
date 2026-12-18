@@ -16,6 +16,18 @@
 | `tests/` | 자동 테스트 T1~T5, T7 |
 | `data/` | 가게 목록(stores.json, areas.json), 인허가 원본(raw/), 수집 원본(rec/) |
 
+## 한 번에 실행 (라즈베리파이)
+
+```bash
+python3 main.py              # 준비(.venv·패키지) → 전체 검증 → result.md → 허브 실행(서버·수집기·터널·키오스크)
+python3 main.py --check      # 검증만(result.md)
+python3 main.py --run        # 검증 없이 실행만
+python3 main.py --check --soak 240   # T12 4시간 연속 가동까지
+python3 main.py --install    # 전원만 꽂으면 켜지게(systemd)
+```
+
+검증은 임시 DB·다른 포트에서 해서 실제 DB와 돌고 있는 서비스는 건드리지 않는다. 기록은 `verify_logs/`.
+
 ## 노트북에서 바로 돌리기
 
 ```bash
@@ -51,7 +63,8 @@ python tools/load_data.py --restore  #    되돌리기(마지막 보관본)
 
 ## 라즈베리파이 허브
 
-1. Raspberry Pi OS 64-bit(데스크톱)를 굽고, 이 폴더를 `~/afterlight`로 복사한다.
+1. Raspberry Pi OS 64-bit(데스크톱)를 굽고, 이 폴더를 `~/afterlight`로 복사한다. `data/afterlight.db`(녹화 인구·등록 가게)와 `data/secrets.json`(같은 관리 토큰)은 git에 없으니 같이 복사한다. 노트북 서버를 끈 뒤에:
+   `rsync -av --exclude .venv --exclude .aura --exclude data/osm --exclude data/backup --exclude data/raw --exclude __pycache__ ./ pi@afterlight.local:~/afterlight/`
 2. `cd ~/afterlight && sudo deploy/install.sh`
 3. `/etc/afterlight.env`에 `SEOUL_API_KEY`를 넣고 `sudo systemctl restart afterlight-collector`.
 4. 고정 주소를 쓰려면 `deploy/cloudflared-config.example.yml`대로 이름 있는 터널을 만들어 `/etc/cloudflared/config.yml`에 두고 `AFTERLIGHT_PUBLIC_URL`을 적는다. 없으면 임시 터널 주소가 자동으로 쓰인다(`deploy/tunnel-url.sh`로 확인).
@@ -66,8 +79,8 @@ python tools/check_data.py --area ddp --people 5000                             
 ```
 
 콘솔에서 출발 지점 **DDP(출구 하나)**, 퇴장 인원 **5,000명**으로 "회차 종료"를 누른다. 가게 5곳에 배정 10팀이 생기고, 동시에 QR을 찍은 5명의 1순위가 모두 갈린다.
-보상 1원당 증분 매출은 4.6~5.0원(가장 비관적인 가정에서도 2.47원). 실제 도보 거리로 다시 맞춘 조건이다(PRD의 650m·10·8·3,000명은 직선 × 1.3 기준이라 1.2원 안팎이 나온다, docs/ENGINE.md 12장).
-'모든 출구'로 열지 않는다(시연 가게 5곳으로는 출구별로 나누면 배정이 이탈을 늘린다).
+보상 1원당 증분 매출은 모델 추정 4.6~5.0원(다시 고르는 횟수를 5번으로 두면 2.47원). 이 조건은 실제 도보 거리에서 좋게 나오도록 고른 시연 조건이다(PRD의 650m·10·8·3,000명은 1.2원 안팎, docs/ENGINE.md 12장). **실측값이 아니며 근거 없는 가정(λ·점유율·34,671원·보상 단가)으로 0.2~9원까지 움직인다(ENGINE 13장).** 되찾는 팀은 약 4.3팀(예측 이탈 440팀의 1%)이다.
+시연 점검은 출구 DDP 하나로만 했으므로 그대로 출구 하나로 연다.
 
 ## 저사양(라즈베리파이 4 상당) 실험
 
@@ -76,7 +89,7 @@ tools/lowspec/run_t6.sh          # Debian 12 + 파이썬 3.11, CPU 1코어의 1/
 tools/lowspec/run_t6.sh worst    # 1/12 코어, 40ms
 ```
 
-12/18 실측(맥북 M5 + docker): 파이 4 상당 T6 p95 0.33~0.55초, 최악 0.37~0.68초, 오류 0. S2 회차 0.10초, 무거운 선택 기능을 모두 겹친 회차 0.95초.
+12/18 실측(맥북 M5 + docker): 파이 4 상당 T6 p95 0.33~0.55초, 최악 0.37~0.68초, 오류 0. 12/19 다시 잼(colima VM): 파이 4 상당 0.51~0.62초, 최악 0.91초(기준 1초에 가까움), 오류 0. 같은 환경에서 마지막 커밋도 최악 0.90~0.94초라 코드가 느려진 것이 아니라 측정 환경 차이다. 실제 파이에서 한 번 더 잴 것. S2 회차 0.10초, 무거운 선택 기능을 모두 겹친 회차 0.95초.
 CPU 1/8은 파이썬 반복 계산이 맥보다 13배 느린 정도로 맞췄다(파이 4는 대략 10~12배). 실제 파이에서 한 번 더 잴 것.
 
 ## 검증
@@ -89,7 +102,7 @@ CPU 1/8은 파이썬 반복 계산이 맥보다 13배 느린 정도로 맞췄다
 
 ## ESP32 단말
 
-`firmware/esp32_terminal/config.example.h`를 `config.h`로 복사해 Wi-Fi, 기기 id, 기기 토큰(콘솔의 "단말 연결"), 공개 주소를 채우고 Arduino IDE(보드: ESP32 Dev Module)로 올린다. 버튼은 18번(+)·19번(−) 핀과 GND 사이, LED는 2번 핀.
+`firmware/esp32_terminal/config.example.h`를 `config.h`로 복사해 Wi-Fi, 기기 id, 기기 토큰, 공개 주소를 채우고 Arduino IDE(보드: ESP32 Dev Module)로 올린다. 버튼은 18번(+)·19번(−) 핀과 GND 사이, LED는 2번 핀. 콘솔 "단말 연결"에서 같은 기기 id와 토큰을 넣으면 그 토큰으로 묶인다(토큰을 비우면: 이미 연결한 단말은 토큰을 그대로 두고 가게만 바꾸고, 처음이면 새 토큰을 만들어 한 번 보여 준다).
 
 ## 데이터 출처
 

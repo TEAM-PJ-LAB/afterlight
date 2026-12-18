@@ -64,6 +64,21 @@ def _norm(c: str) -> str:
     return ''.join(str(c).split()).lower().lstrip('\ufeff')
 
 
+WHY: dict[str, str] = {}                              # kind_of가 unknown으로 본 이유
+
+
+def peek(path: str, n: int = 3) -> list[str]:
+    """모르는 파일의 앞줄(열 이름 + 값 n줄). 어떤 형식인지 사람이 보고 판단하게."""
+    if path.lower().endswith(('.xlsx', '.xls', '.zip', '.gz')):
+        return []
+    try:
+        with open(path, 'rb') as f:
+            lines = _decode(f.read(16 * 1024)).splitlines()
+    except OSError:
+        return []
+    return [ln[:160] for ln in lines if ln.strip()][:n + 1]
+
+
 def kind_of(path: str) -> str:
     """'license' | 'sales' | 'population' | 'unknown'"""
     low = path.lower()
@@ -73,7 +88,11 @@ def kind_of(path: str) -> str:
         return 'unknown'
     try:
         cols = {_norm(c) for c in _header(path)}
-    except Exception:  # noqa: BLE001
+    except ImportError:
+        WHY[path] = '엑셀을 읽을 openpyxl이 없다. 엑셀에서 "CSV UTF-8"로 저장해 넣는다'
+        return 'unknown'
+    except Exception as e:  # noqa: BLE001
+        WHY[path] = f'열 이름을 못 읽음: {e}'
         return 'unknown'
     if cols & {'관리번호', 'mgtno', 'mng_no'}:
         return 'license'
@@ -194,6 +213,7 @@ def main(argv=None) -> int:
     ap.add_argument('--crs', action='append', default=[], help='prep_stores.py에 넘김: 구=EPSG:번호')
     ap.add_argument('--people', type=int, help='점검 시험 회차의 퇴장 인원')
     ap.add_argument('--no-walk', action='store_true', help='도보 거리를 다시 계산하지 않는다')
+    ap.add_argument('--replace', action='store_true', help='인구 녹화: DB에 이미 있는 장소·시각도 파일 값으로 바꾼다')
     args = ap.parse_args(argv)
     if args.restore:
         return restore(args.restore)
@@ -238,11 +258,16 @@ def _main(args, cfg, py: str, src: str, work: str) -> int:
         elif k == 'population':
             pop.append(fp)
         else:
-            unknown.append(show)
+            unknown.append((show, fp))
     if pop:
         print(f'  · 실시간 인구 녹화: 파일 {len(pop)}개')
-    for u in unknown[:10]:
-        print(f'  ? 무슨 파일인지 모름(건너뜀): {u}')
+    for u, fp in unknown[:10]:
+        print(f'  ? 무슨 파일인지 모름(건너뜀): {u}' + (f' ({WHY[fp]})' if fp in WHY else ''))
+        for ln in peek(fp):
+            print(f'      | {ln}')
+    if unknown:
+        print('    아는 형식: 음식점 인허가(관리번호 열), 상권 추정매출(21~24시 매출 열), '
+              '실시간 도시데이터 녹화(AREA_NM·PPLTN_TIME·AREA_PPLTN_MIN). 생활인구 집계 파일은 아직 못 넣는다')
     if not (lic or sales or pop):
         print('넣을 수 있는 파일이 없다.')
         return 1
@@ -316,7 +341,7 @@ def _main(args, cfg, py: str, src: str, work: str) -> int:
         os.makedirs(pdir)
         for i, fp in enumerate(pop):
             shutil.copy2(fp, os.path.join(pdir, f'{i:05d}_{os.path.basename(fp)}'))
-        code, out = run([py, '-m', 'afterlight.collector', 'import', pdir],
+        code, out = run([py, '-m', 'afterlight.collector', 'import', pdir] + (['--replace'] if args.replace else []),
                         env={'AFTERLIGHT_DB_PATH': wdb, 'AFTERLIGHT_DATA_DIR': wdata})
         print(indent(out[-2500:]))
         if code:
@@ -367,8 +392,9 @@ def _main(args, cfg, py: str, src: str, work: str) -> int:
             os.replace(os.path.join(DATA, f + '.tmp'), os.path.join(DATA, f))
     json.dump(manifest, open(os.path.join(bdir, 'manifest.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     if pop:                                            # 실제 DB에 더한다(서버가 켜져 있어도 된다)
-        code, out = run([py, '-m', 'afterlight.collector', 'import', os.path.join(work, 'pop')])
-        print('\n[인구 녹화 → 허브 DB]\n' + indent(out.splitlines()[0] if out else ''))
+        code, out = run([py, '-m', 'afterlight.collector', 'import', os.path.join(work, 'pop')]
+                        + (['--replace'] if args.replace else []))
+        print('\n[인구 녹화 → 허브 DB]\n' + indent(out[-2500:]))
     print(f'\n반영 끝. 예전 데이터는 {os.path.relpath(bdir, ROOT)}/ 에 보관(되돌리기: python tools/load_data.py --restore)')
     if stores_changed or sales:
         print('허브 서버를 다시 켜야 새 가게 목록을 읽는다: 파이는 sudo systemctl restart afterlight-server, '

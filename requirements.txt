@@ -6,6 +6,8 @@ segno>=1.6
 # 부하 테스트(T6)와 자동 테스트
 httpx>=0.27
 pytest>=8.0
+scipy>=1.11                      # 검증만: 최적값 대조(test_optimize·test_math_independent). 없으면 그 테스트는 건너뜀
+networkx>=3.2
 # 가게 목록 만들기(tools/prep_stores.py)와 sim2.py 대조(T1)
 pandas>=2.1
 pyproj>=3.6

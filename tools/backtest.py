@@ -31,6 +31,24 @@ def _mid(a, b):
     return (a + b) / 2
 
 
+def in_hours(h: int, hours: tuple[int, int]) -> bool:
+    """(21, 24)면 21~23시, (22, 2)처럼 자정을 넘으면 22~23시와 0~1시."""
+    a, b = hours
+    return a <= h < b if a < b else (h >= a or h < b)
+
+
+def parse_hours(v: str) -> tuple[int, int]:
+    """'21-24' '21~24' '21'(한 시간) → (시작, 끝). 끝은 포함하지 않는다."""
+    import re
+    m = re.fullmatch(r'\s*(\d{1,2})\s*(?:[-~]\s*(\d{1,2}))?\s*', v or '')
+    if not m:
+        raise SystemExit(f'--hours 형식: 21-24 또는 21~24 또는 21 (받은 값: {v!r})')
+    a = int(m.group(1)); b = int(m.group(2)) if m.group(2) else a + 1
+    if not (0 <= a <= 23 and 0 <= b <= 24) or a == b % 24:
+        raise SystemExit(f'--hours 범위가 이상함: {v!r} (0~24시, 시작과 끝이 달라야 함)')
+    return a, b
+
+
 def pairs(con, place: str, hours: tuple[int, int] | None = None) -> list[dict]:
     """(관측 시각, 현재, 쓴 예측, 그 예측 시각의 실측) 쌍. hours=(21, 24)면 관측 시각이 21:00~23:59인 것만."""
     rows = con.execute('SELECT ppltn_time, pmin, pmax, fcst FROM population WHERE place=? '
@@ -50,7 +68,7 @@ def pairs(con, place: str, hours: tuple[int, int] | None = None) -> list[dict]:
 
     out = []
     for r, (t0, now) in zip(rows, obs):
-        if hours and not (hours[0] <= t0.hour < hours[1]):
+        if hours and not in_hours(t0.hour, hours):
             continue
         fc = []
         for f in json.loads(r[3] or '[]'):
@@ -110,8 +128,12 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     cfg = Settings()
     con = dbm.connect(args.db or cfg.db_path)
-    hours = tuple(int(x) for x in args.hours.split('-')) if args.hours else None
+    hours = parse_hours(args.hours) if args.hours else None
     places = args.place
+    if places:                                                 # 별칭('동대문디자인플라자')도 DB 이름으로
+        from afterlight.collector import canon_place, known_places
+        known, alias = known_places(cfg)
+        places = [canon_place(p, known, alias) for p in places]
     if not places:
         conf = json.load(open(os.path.join(ROOT, 'config', 'areas.json'), encoding='utf-8'))
         places = [a['event_place'] for k, a in conf.items() if not k.startswith('_')]
@@ -123,7 +145,16 @@ def main(argv=None) -> int:
         sc = score(pairs(con, p, hours), alpha)
         print(f'[{p}]' + (f' {hours[0]}~{hours[1]}시' if hours else ''))
         if not sc:
-            print('  맞춰 볼 쌍이 없다(예측 시각 ±2분 안에 실측이 있어야 함. 녹화가 1시간 넘게 이어져야 한다)')
+            n, nf = con.execute("SELECT COUNT(*), SUM(fcst IS NOT NULL AND fcst NOT IN ('', '[]')) "
+                                'FROM population WHERE place=?', (p,)).fetchone()
+            if not n:
+                print('  이 장소 이름으로 저장된 인구 값이 없다(장소 이름 확인: '
+                      'sqlite3 data/afterlight.db "SELECT DISTINCT place FROM population")')
+            elif not nf:
+                print(f'  인구 값 {n}건은 있지만 서울시 예측(FCST_PPLTN)이 든 값이 없다 → 예측 정확도는 못 잰다')
+            else:
+                print(f'  맞춰 볼 쌍이 없다(값 {n}건, 예측 든 값 {nf}건). 예측 시각 ±2분 안에 실측이 있어야 하므로 '
+                      '녹화가 1시간 넘게 이어져야 한다' + (' / 시간 범위도 확인' if hours else ''))
             continue
         ok = True
         print('  ' + summary_line(sc))

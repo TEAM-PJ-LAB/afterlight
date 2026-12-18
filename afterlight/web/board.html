@@ -60,7 +60,7 @@
       <div class="r"><button onclick="preset('s1')">S1 실측 설정</button><button onclick="syncClock()">허브 시계를 이 기기 시각으로</button></div>
       <div class="r"><input id="people" inputmode="numeric" placeholder="퇴장 인원(비우면 제안값)"><select id="origin"></select></div>
       <div class="r"><button class="go" onclick="startWave()">회차 종료 → 배분</button><button onclick="suggest()">제안값 넣기</button></div>
-      <div class="r"><select id="area" onchange="location.search='?area='+this.value"></select><button onclick="links()">출구 QR 주소</button></div>
+      <div class="r"><select id="area" onchange="location.search='?area='+this.value"></select><button onclick="qrLinks()">출구 QR 주소</button></div>
       <div class="r r3" id="params"></div>
       <div class="r"><button onclick="saveParams()">파라미터 저장</button><button onclick="resetParams()">기본값으로</button></div>
       <div class="r"><input id="rstart" placeholder="재생 시작 2026-12-18 22:30"><input id="rspeed" placeholder="배속 1"></div>
@@ -87,13 +87,13 @@ const kst = ts => new Date(ts * 1000).toLocaleTimeString('en-GB', {timeZone: 'As
 const PNAME = {max_fill: '배정 상한 φ', k: '보상 원/m', d0: '보상 시작 m', cap: '보상 상한 원', thr: '혼잡 기준', alpha: '식사 전환 α',
                group: '평균 일행 g', comply: '수락률', virtual_part: '가상 참여율', booth: '체험 부스(1=켬)', reward_mode: '보상 모드', loss_model: '이탈 계산', alloc_mode: '배분 방식', min_return: '효과 기준(1원당 최소 원)'};
 const CHOICE = {auto: '자동(혼잡 연동)', always: '항상 켬(분산)', prd: 'PRD', stochastic: '난수 반영(정확)', effective: '효과 기준(낭비 제거)'};
-let map, dots = {}, names = {}, origins = {}, moveLayer, base = null, tileErr = 0, pending = null;
+let map, dots = {}, names = {}, origins = {}, moveLayer, base = null, tileErr = 0;
 
 async function api(path, opt = {}) {
   const h = {'Content-Type': 'application/json'}; if (K) h['X-Admin-Token'] = K;
   const r = await fetch(path, {...opt, headers: h});
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.message || r.status);
+  if (!r.ok) throw Object.assign(new Error(j.message || r.status), {status: r.status});
   return j;
 }
 
@@ -116,6 +116,18 @@ async function init() {
       .bindTooltip(esc(o.name), {permanent: true, direction: 'top'}).addTo(map);
   }
   moveLayer = L.layerGroup().addTo(map);
+  if (K) {                                  // 토큰을 한 번 확인한다: 틀리면 콘솔을 숨기고 보기 전용으로
+    try { await api('/api/admin/params'); }
+    catch (e) {
+      if (e.status === 401) {              // 토큰이 틀렸을 때만 지운다. 네트워크 끊김·5xx·바쁨은 토큰을 지키고 콘솔을 그대로 연다
+        try { sessionStorage.removeItem('al_k'); } catch (_) {}
+        K = '';
+        document.body.insertAdjacentHTML('beforeend', `<div class="banner" style="display:block">운영자 토큰이 맞지 않아 보기 전용으로 열었어요(${esc(e.message)})</div>`);
+      } else {
+        document.body.insertAdjacentHTML('beforeend', `<div class="banner" style="display:block">토큰을 확인하지 못했어요(${esc(e.message)}). 콘솔은 그대로 열어요</div>`);
+      }
+    }
+  }
   if (K) {
     $('console').style.display = 'block';
     $('origin').innerHTML = s.origins.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')
@@ -180,8 +192,10 @@ function draw(st) {
     ['전체 이탈률', pct(k.loss_rate_with), `안내 없음 ${pct(k.loss_rate_none)}` + (k.range && k.range['5'] ? ` · 손님이 5번까지 다시 고르면 ${pct(k.range['5'].loss_rate_none)}` : '')],
     ['만석 이탈률', pct(k.full_rate), '돌려보냄 ÷ (안내 완료 + 돌려보냄)'],
     ['보상비', won(k.reward_paid), `계획 ${won(k.planned_cost)}`],
+    ['되찾은 팀(모델 추정)', k.recovered_teams == null ? '–' : k.recovered_teams.toFixed(1) + '팀',
+     (k.gain == null ? '' : `증분 매출 ${won(k.gain)}`) + (k.recovered_range ? ` · 다시 고르는 횟수 가정에 따라 ${k.recovered_range[0].toFixed(1)}~${k.recovered_range[1].toFixed(1)}팀` : '')],
     ['보상 1원당 증분 매출', k.sales_per_won == null ? '–' : k.sales_per_won.toFixed(2) + '원',
-     k.sales_per_won_range ? `모델 추정 · 가정에 따라 ${k.sales_per_won_range[0].toFixed(2)}~${k.sales_per_won_range[1].toFixed(2)}원, 실측은 켬·끔 실증` : '모델 추정, 실측은 켬·끔 실증'],
+     '모델 추정. 수락률이 보상액과 무관한 가정이라 보상 단가로 정해지는 값(단가를 낮추면 커짐). 보상 효과는 켬·끔 실증으로'],
     ['방문 확인', (k.visits ?? 0) + '팀', `추천 ${k.offers ?? 0}건`],
   ];
   $('kpis').innerHTML = tiles.map(t => `<div class="kpi"><div class="l">${t[0]}</div><div class="v">${t[1]}</div><div class="s">${t[2]}</div></div>`).join('');
@@ -207,9 +221,24 @@ async function refresh() {
   try { draw(await api(`/api/board/state?area=${AREA}`)); $('net').style.display = 'none'; }
   catch (e) { $('net').style.display = 'block'; }
 }
+// <sse-schedule>
+// 이벤트가 오면 200ms 안의 것을 묶어 한 번 갱신한다. 예전에는 이벤트마다 타이머를 다시 맞춰서, 손님이 몰려
+// 이벤트가 200ms보다 자주 오면 갱신이 한 번도 안 됐다. 갱신 중에 온 이벤트는 끝난 뒤 한 번 더 갱신한다.
+let pending = null, busy = false, again = false;
+function onEvent() {
+  if (pending) return;
+  pending = setTimeout(async () => {
+    pending = null;
+    if (busy) { again = true; return; }
+    busy = true;
+    try { await refresh(); } finally { busy = false; }
+    if (again) { again = false; onEvent(); }
+  }, 200);
+}
+// </sse-schedule>
 function listen() {
   const es = new EventSource('/api/stream');
-  es.onmessage = () => { clearTimeout(pending); pending = setTimeout(refresh, 200); };
+  es.onmessage = onEvent;
   es.onerror = () => { $('net').style.display = 'block'; };
   es.onopen = () => { $('net').style.display = 'none'; refresh(); };
 }
@@ -279,7 +308,8 @@ async function resetDemo(b) {
   if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = '한 번 더 누르면 초기화'; setTimeout(() => { delete b.dataset.armed; b.textContent = '시연 초기화'; }, 3000); return; }
   try { out(await api('/api/admin/reset', {method: 'POST'})); refresh(); } catch (e) { out(e.message); }
 }
-async function links() {
+// 이름이 links면 onclick 안에서 document.links(페이지 링크 목록)가 먼저 잡혀 "links is not a function"
+async function qrLinks() {
   try { const l = await api('/api/admin/qr-links');
     $('res').innerHTML = l.filter(x => x.area === AREA).map(x => `${esc(x.origin)}: <a href="${esc(x.url)}" target="_blank">${esc(x.url)}</a><br><img src="/api/qr.svg?d=${encodeURIComponent(x.url)}" style="width:180px;background:#fff;border-radius:8px">`).join('<br>');
   } catch (e) { out(e.message); }
@@ -302,9 +332,16 @@ async function reg(id) {
   } catch (e) { out(e.message); }
 }
 async function bind(id) {
-  const dev = prompt('단말 기기 id', 'esp32-01'); if (!dev) return;
-  try { const r = await api('/api/admin/devices', {method: 'POST', body: JSON.stringify({device_id: dev, store_id: id})});
-    out(`단말 ${r.device_id} 연결. 기기 토큰(한 번만 보여요): ${r.token}`); } catch (e) { out(e.message); }
+  const dev = prompt('단말 기기 id (config.h의 DEVICE_ID)', 'esp32-01'); if (!dev) return;
+  const tok = prompt('단말 토큰 (config.h의 DEVICE_TOKEN)\n비워 두면: 이미 연결한 단말은 토큰을 그대로 두고 가게만 바꾸고, 처음 연결하는 단말은 새 토큰을 만들어요', '');
+  if (tok === null) return;
+  const body = {device_id: dev, store_id: id};
+  if (tok.trim()) body.token = tok.trim();
+  try { const r = await api('/api/admin/devices', {method: 'POST', body: JSON.stringify(body)});
+    out(r.kept ? `단말 ${r.device_id}를 이 가게로 옮겼어요. 토큰은 그대로라 펌웨어를 다시 올릴 필요 없어요`
+      : body.token ? `단말 ${r.device_id} 연결. config.h의 토큰으로 맞췄어요`
+      : `단말 ${r.device_id} 새로 연결. 이 토큰을 config.h의 DEVICE_TOKEN에 넣고 펌웨어를 올리세요(한 번만 보여요): ${r.token}`);
+  } catch (e) { out(e.message); }
 }
 init().catch(e => { document.body.insertAdjacentHTML('beforeend', `<div class="banner" style="display:block">${esc(e.message)}</div>`); });
 </script>

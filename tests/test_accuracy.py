@@ -132,8 +132,8 @@ def _check_books(hub, wid, planned):
     con = hub.con
     rem = {x['store_id']: x['remaining'] for x in con.execute('SELECT * FROM alloc WHERE wave_id=?', (wid,))}
     held = {}
-    # 부스 모드에서는 방문 확인(visited·full)된 자리가 배정으로 돌아온다
-    keep = "('offered','chosen')" if hub.booth else "('offered','chosen','visited','full')"
+    # 부스 모드에서는 앉은(visited) 자리만 배정으로 돌아온다. 자리 없어 돌려보낸(full) 가게는 그대로(PRD_CHANGES 8)
+    keep = "('offered','chosen','full')" if hub.booth else "('offered','chosen','visited','full')"
     for o in con.execute("SELECT held_store FROM offers WHERE wave_id=? AND reward_on=1 AND held_store IS NOT NULL "
                          f"AND status IN {keep}", (wid,)):
         held[o[0]] = held.get(o[0], 0) + 1
