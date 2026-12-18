@@ -148,7 +148,8 @@ def pages():
                           "const TOKEN = new URLSearchParams(location.search).get('t') || location.pathname.split('/').pop();", 1)
             assert "get('t')" in h, 'owner.html의 TOKEN 줄이 바뀌었다: build.py를 맞출 것'
         assert 'vnet.js' in h and '/static/' not in h and ('tileLayer' not in h or 'streets.js' in h), name
-        write(f'{DIST}/{name}', h)
+        # map.html은 areamap.html로: 공개 주소의 /map(고정 링크 map/ → 현장 허브)과 이름이 겹치지 않게
+        write(f'{DIST}/' + ('areamap.html' if name == 'map.html' else name), h)
     shutil.copy(f'{web}/style.css', DIST)
     os.makedirs(f'{DIST}/vendor/leaflet', exist_ok=True)
     for f in ('leaflet.js', 'leaflet.css'):
