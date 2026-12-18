@@ -143,7 +143,10 @@ h2 em{font-style:normal;color:var(--ink)}
 <script>
 {
 const CDN = window.AL_PYODIDE || 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
-const PUBLIC = 'https://claude.ai/artifact/TzsYJmrqNSfRMsJGFGS64x';      // 상황판 QR: 이 시연 페이지
+// 상황판 QR: 이 시연 페이지. GitHub Pages에서 열면 그 주소(c/는 시연 첫 화면으로 돌림), 아티팩트 뷰어(샌드박스 주소)에서는 아티팩트 링크
+const PUBLIC = window.AL_PUBLIC || (location.hostname.endsWith('.github.io')
+  ? location.origin + location.pathname.replace(/[^/]*$/, '').replace(/\/$/, '')
+  : 'https://claude.ai/artifact/TzsYJmrqNSfRMsJGFGS64x');
 const REPLAY = '2026-12-18 19:00';                     // 녹화 재생 시작(퇴장 물결이 보이는 저녁)
 const DEV_TOKEN = 'esp32-demo-token-0001';
 const ADMIN = 'adm-' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
