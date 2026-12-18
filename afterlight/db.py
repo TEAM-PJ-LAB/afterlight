@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE TABLE IF NOT EXISTS population(
   place TEXT NOT NULL, ppltn_time TEXT NOT NULL, ts REAL NOT NULL, pmin INTEGER, pmax INTEGER,
   congest TEXT, fcst TEXT, PRIMARY KEY(place, ppltn_time));
+CREATE TABLE IF NOT EXISTS pending_devices(
+  device_id TEXT NOT NULL, claim_hash TEXT NOT NULL, code TEXT NOT NULL UNIQUE, fw TEXT, display INTEGER,
+  status TEXT NOT NULL, token_plain TEXT, ready_at REAL, created_at REAL NOT NULL, seen_at REAL, store_id TEXT);
+CREATE INDEX IF NOT EXISTS pending_devices_dev ON pending_devices(device_id, claim_hash);
 """
 
 
@@ -50,6 +54,11 @@ def connect(path: str) -> sqlite3.Connection:
         con.execute('ALTER TABLE waves ADD COLUMN params TEXT')
     if 'extra' not in {r[1] for r in con.execute('PRAGMA table_info(waves)')}:
         con.execute('ALTER TABLE waves ADD COLUMN extra TEXT')          # 범위 계산(시도 횟수별) 등
+    dev_cols = {r[1] for r in con.execute('PRAGMA table_info(devices)')}
+    for col, typ in (('lat', 'REAL'), ('lon', 'REAL'), ('loc_accuracy_m', 'REAL'), ('loc_at', 'REAL'),
+                     ('turnaway', 'INTEGER')):           # ESP8266 단말: 설정 때 받은 위치, 돌려보낸 누적 횟수
+        if col not in dev_cols:
+            con.execute(f'ALTER TABLE devices ADD COLUMN {col} {typ}')
     if 'origin' not in {r[1] for r in con.execute('PRAGMA table_info(alloc)')}:
         # 예전 DB: 배정표에 출발 지점 열이 없었다. 출구 여러 곳 배분을 위해 (회차, 가게, 출발 지점)으로 다시 만든다
         con.executescript('''

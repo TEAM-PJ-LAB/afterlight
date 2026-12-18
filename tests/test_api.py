@@ -220,3 +220,33 @@ def test_device_sets_used_then_total(client, hub):
     assert client.post('/api/device/tables', json={'device_id': 'esp8266-01', 'used': 3},
                        headers={'X-Device-Token': 'wrong-token-xxxx'}).status_code == 401
     assert post({'delta': 1, 'seq': 1}).json()['used'] == 3        # 예전 +1 방식도 그대로
+
+
+def test_only_one_origin(tmp_path):
+    """AFTERLIGHT_ORIGINS=ddp: 출발 지점이 DDP 하나, 지역도 DDP 하나, 시민 화면은 그 장소를 기준으로."""
+    from fastapi.testclient import TestClient
+    from afterlight.api import create_app
+    from afterlight.config import Settings
+    from afterlight.hub import Hub
+    import os
+    cfg = Settings(db_path=str(tmp_path / 'h.db'), admin_token='x' * 16,
+                   data_dir=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data'),
+                   origins='ddp')
+    h = Hub(cfg)
+    assert list(h.areas) == ['ddp'] and list(h.areas['ddp'].origins) == ['ddp']
+    c = TestClient(create_app(cfg, h))
+    r = c.get('/', follow_redirects=False)
+    assert r.headers['location'].endswith('/c?o=ddp')
+    assert [o['id'] for o in c.get('/api/board/qr', params={'area': 'ddp'}).json()['origins']] == ['ddp']
+
+
+def test_replay_start_on_boot(tmp_path):
+    """AFTERLIGHT_REPLAY_START: 켜자마자 녹화의 그 시각(행사 끝난 직후)으로 돈다."""
+    import os
+    from afterlight.config import Settings
+    from afterlight.hub import Hub
+    cfg = Settings(db_path=str(tmp_path / 'r.db'), admin_token='x' * 16, origins='ddp',
+                   data_dir=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data'),
+                   replay_start='2026-12-18 19:00')
+    h = Hub(cfg)
+    assert h.replay_info()['on'] and h.replay_info()['time'] == '2026-12-18 19:00'

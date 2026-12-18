@@ -68,6 +68,7 @@
       <div class="r"><input id="q" placeholder="가게 이름 검색"><button onclick="search()">찾기 / 등록 가게</button></div>
       <div class="r"><span></span><button onclick="resetDemo(this)">시연 초기화</button></div>
       <div id="res"></div>
+      <div style="margin-top:12px"><b>대기 단말</b> <span class="muted">(ESP8266 · OLED 없는 단말은 이 QR을 휴대폰으로 찍어 설정)</span><div id="pend" class="muted">없음</div></div>
     </div>
   </div>
 </div>
@@ -138,7 +139,7 @@ async function init() {
   }
   refresh(); listen(); setInterval(refresh, 10000);
   showQR(); setInterval(showQR, 60000);
-  if (K) { diag(); setInterval(diag, 30000); }
+  if (K) { diag(); setInterval(diag, 30000); pendingDevs(); setInterval(pendingDevs, 15000); }
   setInterval(() => $('clock').textContent = kst(Date.now() / 1000), 1000);
 }
 
@@ -210,9 +211,10 @@ function draw(st) {
   $('mode').innerHTML = st.replay && st.replay.on ? `<b class="rep">재생 ${esc(st.replay.time)} ×${st.replay.speed}</b>` : '<b class="live">라이브</b>';
   $('areaName').innerHTML = `지역 <b>${esc(st.name)}</b>`;
   $('collect').innerHTML = (st.last_collect ? `마지막 수집 ${kst(st.last_collect)}` : '수집 기록 없음') + (st.time_ok ? '' : ' · <b class="warn">시계 확인 필요</b>');
-  const nm = {wave: '회차 배분', tables: '테이블', offer: '추천', choose: '선택', visit: '방문', reset: '초기화', replay: '재생'};
+  const nm = {wave: '회차 배분', tables: '테이블', offer: '추천', choose: '선택', visit: '방문', reset: '초기화', replay: '재생', device: '단말 연결'};
   $('log').innerHTML = st.log.slice(0, 30).map(e => `<div>${kst(e.ts)} · ${nm[e.type] || esc(e.type)} ${
     e.type === 'tables' ? esc(e.payload.name) + ' ' + e.payload.used + '/' + e.payload.total
+    : e.type === 'device' ? ({ready: '휴대폰 설정 끝', delivered: '단말이 설정 받음'}[e.payload.status] || '')
     : e.type === 'visit' ? (e.payload.result === 'full' ? '자리 없어 돌려보냄' : '보상 ' + won(e.payload.reward))
     : e.type === 'choose' ? esc(names[e.payload.store_id] || '') : e.type === 'wave' ? `${e.payload.id}회차 ${e.payload.reward_on ? '켬' : '끔'}` : ''}</div>`).join('');
 }
@@ -238,7 +240,7 @@ function onEvent() {
 // </sse-schedule>
 function listen() {
   const es = new EventSource('/api/stream');
-  es.onmessage = onEvent;
+  es.onmessage = e => { onEvent(); try { if (K && JSON.parse(e.data).type === 'device') pendingDevs(); } catch (_) {} };
   es.onerror = () => { $('net').style.display = 'block'; };
   es.onopen = () => { $('net').style.display = 'none'; refresh(); };
 }
@@ -266,6 +268,14 @@ async function diag() {
     if (h.clock_offset) parts.push(`시계 보정 ${Math.round(h.clock_offset)}초`);
     $('diag').innerHTML = parts.join(' · ');
   } catch (e) { $('diag').textContent = '진단 실패: ' + e.message; }
+}
+// ---------- ESP8266 대기 단말: 연결 코드가 든 설정 주소라 운영자 콘솔에만 보인다 ----------
+async function pendingDevs() {
+  try {
+    const rows = await api('/api/admin/pending_devices');
+    $('pend').innerHTML = rows.length ? rows.map(r => `<div style="margin-top:8px">${esc(r.device_id)} · ${r.display ? 'OLED 있음' : '<b style="color:var(--amber)">OLED 없음</b>'} · ${r.status === 'ready' ? '단말이 설정을 받는 중' : '휴대폰 설정 기다림'}<br>
+      <a href="${esc(r.setup_url)}" target="_blank">${esc(r.setup_url)}</a>${r.display ? '' : `<br><img src="/api/qr.svg?d=${encodeURIComponent(r.setup_url)}" alt="설정 QR" style="width:150px;background:#fff;border-radius:8px">`}</div>`).join('') : '없음';
+  } catch (e) { $('pend').textContent = '대기 단말을 읽지 못함: ' + e.message; }
 }
 async function syncClock() {
   try { const r = await api('/api/admin/clock', {method: 'POST', body: JSON.stringify({now: Date.now() / 1000})}); out(`허브 시계를 맞췄어요: ${r.kst}`); diag(); }

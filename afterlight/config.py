@@ -19,11 +19,15 @@ class Settings:
     rec_dir: str = os.path.join(ROOT, 'data', 'rec')
     backup_dir: str = ''                 # 회차마다 DB를 복사할 곳(USB 메모리). 비우면 안 한다
     public_url: str = ''                 # QR에 넣을 고정 공개 주소(터널). 비우면 임시 터널 주소, 그것도 없으면 요청 주소
+    setup_url: str = ''                  # 단말 설정 QR 주소(https). 비우면 https 공개 주소 → 임시 터널 → 공개 주소 순.
+                                         # 휴대폰 GPS는 https에서만 되므로, 공개 주소가 http(고정 IP)여도 설정 QR은 https를 쓴다
     tunnel_metrics: str = 'http://127.0.0.1:20241'  # cloudflared 지표 서버(임시 터널 주소 확인용)
     admin_token: str = ''                # 비우면 data/secrets.json에 만들어 둔다
     session_key: str = ''                # 시민 쿠키 서명 키. 비우면: 관리자 토큰이 secrets.json에서 왔으면 같은 파일에
                                          # 따로 만들어 둔다(관리자 토큰을 바꿔도 시민 코드 유지), 직접 줬으면 그 토큰에서 만든다
     params_path: str = ''                # 콘솔에서 바꾼 파라미터. 비우면 data/params.json
+    origins: str = ''                    # 출발 지점(QR 장소) id를 쉼표로. 예: 'ddp'면 DDP 하나만. 비우면 전부
+    replay_start: str = ''               # 켜자마자 녹화 재생을 시작할 시각. 예: '2026-12-18 19:00'. 비우면 실시간
     min_clock: str = '2026-12-17 00:00'  # 서버 시계가 이보다 이르면(KST) 회차를 열지 않는다
 
     # 엔진 (sim2.py와 같은 값)

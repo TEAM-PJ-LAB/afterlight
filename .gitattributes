@@ -1,0 +1,5 @@
+# 라즈베리파이에서 실행하는 스크립트가 Windows 줄바꿈(CRLF)이면 bash가 실패한다. 저장소에서는 항상 LF
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.db binary

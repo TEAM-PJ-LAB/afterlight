@@ -8,6 +8,7 @@ data/raw/*.csv
 !data/raw/.keep
 .venv/
 data/params.json
+data/device_reports.csv
 firmware/esp32_terminal/config.h
 data/osm/
 data/night_open.json.tmp

@@ -64,7 +64,11 @@ function show(s) {
   if (has) { $('used').textContent = s.used ?? 0; $('tot').textContent = s.total; $('free').textContent = `빈 테이블 ${s.total - (s.used ?? 0)}개`; }
   if ('incoming' in s) $('incoming').textContent = `오는 중 ${s.incoming}팀 · 확인 ${s.visits}팀`;
 }
-async function refresh() { try { show(await api('/api/store/me')); } catch (e) { if (e.status === 401) $('name').textContent = '링크가 맞지 않아요'; } }
+async function refresh() {
+  try {
+    show(await api('/api/store/me'));
+    try { localStorage.setItem('afterlight_store_code', TOKEN); } catch (_) {}   // 단말 설정 화면(/setup)이 가게 코드를 자동으로 채운다
+  } catch (e) { if (e.status === 401) $('name').textContent = '링크가 맞지 않아요'; } }
 async function delta(d) { try { show(await api('/api/store/tables', {method: 'POST', body: JSON.stringify({delta: d})})); refresh(); } catch (e) { msg(e.message, false); } }
 async function setTotal() {
   const t = parseInt($('total').value, 10);

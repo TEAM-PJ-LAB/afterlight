@@ -46,11 +46,14 @@ def say(msg: str = '') -> None:
 # ====================================================================== 1. 준비(가상환경)
 def bootstrap(args) -> None:
     """.venv의 파이썬으로 다시 실행한다. 없으면 만들고 패키지를 설치한다."""
+    global VENV, VPY                                   # 함수 맨 앞에 둬야 한다(쓰고 나서 선언하면 SyntaxError)
+    want = hashlib.sha1(json.dumps([REQ_CORE, REQ_OPTIONAL]).encode()).hexdigest()
     if os.path.abspath(sys.prefix) == os.path.abspath(VENV):
-        return
+        st = os.path.join(VENV, '.afterlight_req')     # 가상환경 안이어도 패키지 설치가 끝난 경우만 바로 진행
+        if os.path.exists(st) and open(st).read().strip() == want:   # (install.sh의 .venv엔 httpx 등이 없다)
+            return
     if sys.version_info < (3, 10):
         sys.exit(f'파이썬 3.10 이상이 필요합니다(지금 {platform.python_version()}).')
-    global VENV, VPY
     if os.path.exists(VPY) and subprocess.run([VPY, '-c', 'pass'], capture_output=True).returncode != 0:
         say(f'[준비] 다른 컴퓨터에서 만든 가상환경이라 쓸 수 없어 다시 만듭니다: {VENV}')
         shutil.rmtree(VENV, ignore_errors=True)
@@ -820,6 +823,19 @@ def show_urls(port: int) -> None:
     say(f'  시민 화면(같은 망):  {local}/c?o=ddp')
     say(f'  공개 주소(QR):       {pub + "/c?o=ddp" if pub else "없음(cloudflared 터널이 켜지면 생김)"}')
     say(f'  ESP32 config.h:      HUB_IP "{ip}", HUB_PORT {port}')
+    say(f'  ESP8266 가게 단말:   설정 화면 "허브 같은 망 주소" = {local} (펌웨어 기본값 http://172.30.1.61:{port})')
+    say(f'  추천 지역 지도:      {local}/map?area=ddp')
+    tun = ''
+    try:
+        h = httpx.get('http://127.0.0.1:20241/quicktunnel', timeout=2).json().get('hostname', '')
+        tun = f'https://{h}' if h else ''
+    except Exception:  # noqa: BLE001
+        pass
+    setup = load_env_file().get('AFTERLIGHT_SETUP_URL') or (pub if pub.startswith('https://') else tun)
+    say(f'  단말 설정 QR:        {setup + "/S/<코드> (https라 휴대폰 GPS 사용)" if setup else "http 고정 IP(터널 꺼짐 → 휴대폰 GPS 대신 지도 핀)"}')
+    if pub.startswith('http://') and f'//{ip}:' not in pub:
+        say(f'  ! 공개 주소({pub})의 IP가 이 기기 IP({ip})와 다릅니다. 고정 IP 설정을 확인하세요'
+            f'(sudo bash deploy/set-demo-env.sh {ip} 로 맞출 수 있음)')
     say(f'  관리 토큰:           {tok or "(data/secrets.json 확인)"}')
 
 

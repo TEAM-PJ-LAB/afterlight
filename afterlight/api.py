@@ -15,6 +15,7 @@ import re
 import secrets
 import signal
 import time
+import urllib.parse
 import urllib.request
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -122,32 +123,38 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     app = FastAPI(title='AFTERLIGHT hub', docs_url='/api/docs', openapi_url='/api/openapi.json', lifespan=lifespan)
     app.state.hub, app.state.cfg, app.state.broker = hub, cfg, broker
     hits: dict[str, deque] = defaultdict(deque)
+    hello_hits: dict[str, deque] = defaultdict(deque)
 
     @app.exception_handler(HubError)
     async def _hub_error(_req: Request, e: HubError):
         return JSONResponse({'error': e.code, 'message': e.msg}, status_code=e.status)
 
+    def _over(book: dict, req: Request, window: float, limit: int) -> bool:
+        peer = req.client.host if req.client else '?'
+        # 손님 IP 헤더는 같은 기기의 터널(cloudflared → 127.0.0.1)이 붙인 것만 믿는다. 같은 망의 다른 기기가
+        # 헤더를 위조해 요청 한도를 피하지 못하게.
+        if peer in ('127.0.0.1', '::1', 'localhost', 'testclient'):
+            ip = req.headers.get('cf-connecting-ip') or req.headers.get('x-forwarded-for', '').split(',')[0].strip() or peer
+        else:
+            ip = peer
+        q, now = book[ip], time.monotonic()
+        while q and now - q[0] > window:
+            q.popleft()
+        if len(book) > 5000:                     # 밤새 접속한 IP 기록이 쌓이지 않게 빈 기록은 지운다
+            for k in [k for k, v in book.items() if not v or now - v[-1] > window]:
+                book.pop(k, None)
+            q = book[ip]
+        if len(q) >= limit:
+            return True
+        q.append(now)
+        return False
+
     @app.middleware('http')
     async def _limit(req: Request, call_next):
         p = req.url.path
-        if p.startswith('/api/offers') or p == '/api/session':
-            peer = req.client.host if req.client else '?'
-            # 손님 IP 헤더는 같은 기기의 터널(cloudflared → 127.0.0.1)이 붙인 것만 믿는다. 같은 망의 다른 기기가
-            # 헤더를 위조해 요청 한도를 피하지 못하게.
-            if peer in ('127.0.0.1', '::1', 'localhost', 'testclient'):
-                ip = req.headers.get('cf-connecting-ip') or req.headers.get('x-forwarded-for', '').split(',')[0].strip() or peer
-            else:
-                ip = peer
-            q, now = hits[ip], time.monotonic()
-            while q and now - q[0] > 10:
-                q.popleft()
-            if len(hits) > 5000:                 # 밤새 접속한 IP 기록이 쌓이지 않게 빈 기록은 지운다
-                for k in [k for k, v in hits.items() if not v or now - v[-1] > 10]:
-                    hits.pop(k, None)
-                q = hits[ip]
-            if len(q) >= cfg.rate_per_10s:
-                return JSONResponse({'error': 'rate_limited', 'message': '잠시 후 다시 시도'}, status_code=429)
-            q.append(now)
+        if ((p.startswith('/api/offers') or p == '/api/session') and _over(hits, req, 10, cfg.rate_per_10s)) or \
+                (p == '/api/device/hello' and _over(hello_hits, req, 60, 30)):     # 단말 인사: IP당 분당 30회
+            return JSONResponse({'error': 'rate_limited', 'message': '잠시 후 다시 시도'}, status_code=429)
         return await call_next(req)
 
     # ---------- 인증 ----------
@@ -264,8 +271,63 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
                                  _int(body.get('seq')) or 0)
 
     @app.get('/api/device/state')
-    async def device_state(device_id: str = Query(...), x_device_token: str = Header('')):
-        return hub.device_state(device_id, x_device_token)
+    async def device_state(req: Request, device_id: str = Query(...), x_device_token: str = Header('')):
+        return hub.device_state(device_id, x_device_token) | {'public_base': _base(cfg, req)}
+
+    # ---------- 가게 단말(ESP8266, QR 연결) docs/DEVICE_SETUP_API.md ----------
+    @app.post('/api/device/hello')
+    async def device_hello(req: Request, body: dict = Body(...)):
+        r = hub.device_hello(str(body.get('device_id', '')), str(body.get('claim', '')), str(body.get('fw') or ''),
+                             bool(body.get('display')))
+        return {'setup_url': f"{_setup_base(cfg, req)}/S/{r['code']}", 'public_base': _base(cfg, req),
+                'paired': r['status'] != 'waiting_store'}
+
+    @app.get('/api/device/config')
+    async def device_config(req: Request, device_id: str = Query(..., max_length=40), claim: str = Query('', max_length=64),
+                            x_device_token: str = Header('')):
+        c = hub.device_config(device_id, claim, x_device_token)
+        if c is None:
+            return JSONResponse({'status': 'pending'}, status_code=202)
+        return c | {'public_base': _base(cfg, req)}
+
+    @app.post('/api/device/report')
+    async def device_report(req: Request, x_device_token: str = Header('')):
+        raw = await req.body()
+        if len(raw) > 1000:
+            raise HubError(422, 'bad_csv', 'CSV 한 줄이 너무 김')
+        return hub.device_report(x_device_token, raw.decode('utf-8', 'replace')) | {'public_base': _base(cfg, req)}
+
+    @app.get('/api/setup/{code}')
+    async def setup_info(code: str):
+        return hub.setup_info(code)
+
+    @app.post('/api/setup/{code}/store')
+    async def setup_store(code: str, body: dict = Body(...)):
+        return hub.setup_store(code, str(body.get('store_code', '')))
+
+    @app.post('/api/setup/{code}/complete')                      # 단말 연결은 확정 기록이라 스레드에서
+    def setup_complete(code: str, body: dict = Body(...)):
+        return hub.setup_complete(code, str(body.get('store_code', '')), body.get('lat'), body.get('lon'),
+                                  body.get('accuracy_m'), _int(body.get('total')), _int(body.get('used')))
+
+    @app.get('/api/setup/{code}/status')
+    async def setup_status(code: str):
+        return hub.setup_status(code)
+
+    @app.get('/api/export/device_reports.csv', dependencies=[Depends(admin)])
+    def export_reports():
+        return Response(hub.export_reports_csv(), media_type='text/csv; charset=utf-8')
+
+    @app.get('/api/export/stores.csv', dependencies=[Depends(admin)])
+    def export_stores():
+        return Response(hub.export_stores_csv(), media_type='text/csv; charset=utf-8')
+
+    @app.get('/api/admin/pending_devices', dependencies=[Depends(admin)])
+    def admin_pending(req: Request):
+        base, rows = _setup_base(cfg, req), hub.pending_devices()
+        for r in rows:
+            r['setup_url'] = f"{base}/S/{r.pop('code')}"
+        return rows
 
     # ---------- 운영자 ----------
     @app.get('/api/admin/stores', dependencies=[Depends(admin)])
@@ -368,6 +430,10 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     def board_state(area: str):
         return hub.board_state(area)
 
+    @app.get('/api/map/state')
+    def map_state(area: str, origin: str = Query('', max_length=40)):
+        return hub.map_view(area, origin or None)
+
     @app.get('/api/stream')
     async def stream(req: Request):
         q: asyncio.Queue = asyncio.Queue(maxsize=200)
@@ -410,6 +476,19 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
     @app.get('/board')
     def board_page():
         return FileResponse(os.path.join(WEB, 'board.html'))
+
+    @app.get('/S/{code}')
+    @app.get('/s/{code}')
+    def setup_short(code: str):                    # 단말 QR(대문자 영숫자) → 설정 화면
+        return RedirectResponse('/setup?code=' + urllib.parse.quote(code.upper()), status_code=302)
+
+    @app.get('/setup')
+    def setup_page():
+        return FileResponse(os.path.join(WEB, 'setup.html'))
+
+    @app.get('/map')
+    def map_page():
+        return FileResponse(os.path.join(WEB, 'map.html'))
 
     return app
 
@@ -479,6 +558,17 @@ def _base(cfg: Settings, req: Request) -> str:
     if cfg.public_url:
         return cfg.public_url.rstrip('/')
     return _quick_tunnel_url(cfg) or str(req.base_url).rstrip('/')
+
+
+def _setup_base(cfg: Settings, req: Request) -> str:
+    """단말 설정 QR(/S/코드) 주소. 휴대폰 브라우저는 https에서만 GPS를 주므로 https를 먼저 쓴다:
+    AFTERLIGHT_SETUP_URL → https 공개 주소 → 임시 터널(cloudflared) → 공개 주소(http 고정 IP면 지도 핀으로 위치).
+    단말 ↔ 허브 통신(public_base)과 시민·사장님 QR은 그대로 공개 주소를 쓴다."""
+    if cfg.setup_url:
+        return cfg.setup_url.rstrip('/')
+    if cfg.public_url.startswith('https://'):
+        return cfg.public_url.rstrip('/')
+    return _quick_tunnel_url(cfg) or _base(cfg, req)
 
 
 app = create_app() if os.environ.get('AFTERLIGHT_NO_APP') != '1' else None
