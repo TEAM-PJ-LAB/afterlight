@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<script src="vnet.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1020">
+<title>AFTERLIGHT · 근처 빈자리</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="banner" id="net">연결이 끊겼어요. 다시 연결하는 중…</div>
+<div class="wrap">
+  <div class="brand"><i></i>AFTERLIGHT</div>
+  <div id="app"><h1>근처 빈자리를 찾는 중…</h1></div>
+</div>
+<script>
+const O = new URLSearchParams(location.search).get('o') || 'ddp';
+const app = document.getElementById('app'), net = document.getElementById('net');
+let cur = null, timer = null;
+const won = n => Math.round(n).toLocaleString('ko-KR') + '원';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const left = (until, now) => Math.max(0, Math.round(until - now));
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+let skew = 0; // 서버 시계 - 내 시계
+
+async function api(path, opt = {}, again = true) {
+  try {
+    const r = await fetch(path, {credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, ...opt});
+    net.style.display = 'none';
+    const j = await r.json().catch(() => ({}));
+    // 처음 열면 허브가 세션 쿠키를 주며 428을 돌려준다: 받은 쿠키로 한 번만 다시 요청한다.
+    // 또 428이면 쿠키가 막힌 브라우저다(아래 메시지가 그대로 보인다)
+    if (r.status === 428 && j.error === 'no_session' && again) return api(path, opt, false);
+    if (!r.ok) throw Object.assign(new Error(j.message || r.status), {code: j.error, status: r.status});
+    if (j.server_time) skew = j.server_time - Date.now() / 1000;
+    return j;
+  } catch (e) {
+    if (!e.status) { net.style.display = 'block'; }
+    throw e;
+  }
+}
+const now = () => Date.now() / 1000 + skew;
+
+function render(o) {
+  cur = o; clearInterval(timer);
+  if (o.status === 'empty') {
+    app.innerHTML = `<h1>지금은 근처 가게에 자리가 없어요</h1>
+      <p class="sub">20초마다 다시 찾아볼게요. 붐비는 쪽을 피해 천천히 이동해 주세요.</p>
+      <button class="btn" onclick="load()">지금 다시 찾기</button>`;
+    retryTimer = setTimeout(load, 20000);
+    return;
+  }
+  if (o.status === 'offered') {
+    app.innerHTML = `<div class="tag">${esc(o.area_name)} · ${esc(o.origin_name)}에서 출발</div>
+      <h1>지금 갈 만한 골목 가게 ${o.stores.length}곳</h1>
+      <p class="sub">${o.reward_on ? '조금만 걸으면 보상을 드려요. 방문이 확인되면 모의화폐로 바로 지급돼요.' : '지금은 붐비지 않아 보상 없이 안내해요.'}</p>
+      ${o.stores.map((s, i) => `<div class="card ${i === 0 ? 'first' : ''}">
+        ${i === 0 && o.hold_until && !s.full ? `<span class="tag" id="hold">${mmss(left(o.hold_until, now()))} 동안 자리를 잡아 뒀어요</span>` : ''}
+        <div class="row"><div><div class="name">${esc(s.name)}</div>
+        <div class="meta">${s.full ? '<b class="bad">방금 자리가 찼어요</b>' : `빈 테이블 ${s.free}개`} · 걸어서 ${s.walk_min}분 (${s.dist}m)</div></div>
+        ${o.reward_on ? `<div class="reward">+${won(s.reward)}</div>` : `<div class="quiet">한산해요</div>`}</div>
+        <button class="btn ${i ? 'ghost' : ''}" ${s.full ? 'disabled' : ''} onclick="choose('${s.store_id}')">${s.full ? '자리 없음' : '이 가게로 갈게요'}</button></div>`).join('')}
+      ${o.stores.every(s => s.full) ? `<button class="btn" onclick="cancel()">새 추천 받기</button>` : ''}`;
+    if (o.hold_until) timer = setInterval(() => {
+      const s = left(o.hold_until, now()), el = document.getElementById('hold');
+      if (el) el.textContent = s ? `${mmss(s)} 동안 자리를 잡아 뒀어요` : '잡아 둔 시간이 지났어요';
+      if (!s) { clearInterval(timer); render({...o, status: 'hold_over'}); }
+    }, 1000);
+    return;
+  }
+  if (o.status === 'chosen') {
+    const s = o.stores.find(x => x.store_id === o.chosen_store) || o.stores[0];
+    const map = `https://map.kakao.com/link/to/${encodeURIComponent(s.name)},${s.lat},${s.lon}`;
+    app.innerHTML = `<h1>${esc(s.name)}</h1>
+      <p class="sub">가게에서 이 코드를 보여 주세요. ${o.reward ? `방문이 확인되면 <b>${won(o.reward)}</b>을 드려요.` : ''}</p>
+      <div class="card center"><div class="muted">방문 코드</div><div class="code">${o.code}</div>
+      <img class="qr" alt="방문 코드 QR" src="/api/qr.svg?d=${o.code}">
+      <div class="muted" id="ttl"></div></div>
+      <a class="btn center" style="text-decoration:none" href="${map}" target="_blank" rel="noopener">길 찾기 (걸어서 ${s.walk_min}분)</a>
+      <button class="btn ghost" onclick="cancel()">다른 가게로 바꾸기</button>`;
+    const tick = async () => {
+      const t = left(o.code_until, now()), el = document.getElementById('ttl');
+      if (el) el.textContent = t ? `코드 유효 ${mmss(t)}` : '코드 시간이 지났어요';
+      if (t % 5 === 0) { try { const me = await api('/api/me'); if (me.offer && me.offer.status !== 'chosen') render(me.offer, me.wallet); } catch (e) {} }
+    };
+    timer = setInterval(tick, 1000); tick();               // 첫 1초 동안 비어 있던 남은 시간
+    return;
+  }
+  if (o.status === 'visited') {
+    app.innerHTML = `<h1>${o.reward ? `보상 ${won(o.reward)} 적립` : '방문이 확인됐어요'}</h1>${o.reward ? `<div class="card center"><div class="muted">지급된 보상</div>
+      <div class="big" style="color:var(--amber)">${won(o.reward)}</div></div>` : ''}
+      <p class="sub center">맛있게 드세요. 오늘 AFTERLIGHT를 써 주셔서 고마워요.</p>`;
+    api('/api/me').then(me => { if (me.wallet.balance) app.insertAdjacentHTML('beforeend', `<p class="center muted">내 모의화폐 잔액 ${won(me.wallet.balance)}</p>`); }).catch(() => {});
+    return;
+  }
+  if (o.status === 'full') {
+    app.innerHTML = `<h1>자리가 없어 죄송해요</h1><p class="sub">가게에 자리가 없었어요. 다른 가게를 다시 찾아 드릴게요.</p><button class="btn" onclick="load()">새 추천 받기</button>`;
+    return;
+  }
+  if (o.status === 'hold_over') {
+    app.innerHTML = `<h1>잡아 둔 시간이 지났어요</h1><p class="sub">자리를 다른 분께 넘겼어요.</p><button class="btn" onclick="load()">추천 다시 받기</button>`;
+    return;
+  }
+  app.innerHTML = `<h1>자리가 풀렸어요</h1><p class="sub">정해진 시간 안에 방문 확인이 없었어요.</p><button class="btn" onclick="load()">새 추천 받기</button>`;
+}
+
+let retryWait = 2000, retryTimer = null;
+async function load() {
+  clearTimeout(retryTimer);
+  try { render(await api(`/api/offers?origin=${encodeURIComponent(O)}`)); retryWait = 2000; }
+  catch (e) {
+    // 네트워크 끊김·요청 몰림(429)·서버 오류(5xx)는 저절로 다시 시도한다(2초 → 4초 → … 15초). 4xx(잘못된 주소 등)는 멈춘다
+    const auto = !e.status || e.status === 429 || e.status >= 500;
+    app.innerHTML = `<h1>${e.status === 429 ? '사람이 몰리고 있어요' : '잠시 문제가 생겼어요'}</h1>
+      <p class="sub">${auto ? `${Math.round(retryWait / 1000)}초 뒤 저절로 다시 시도해요` : esc(e.message)}</p>
+      <button class="btn" onclick="retryWait = 2000; load()">지금 다시 시도</button>`;
+    if (auto) { retryTimer = setTimeout(load, retryWait); retryWait = Math.min(retryWait * 2, 15000); }
+  }
+}
+async function choose(id) {
+  try { render(await api(`/api/offers/${cur.offer_id}/choose`, {method: 'POST', body: JSON.stringify({store_id: id})})); }
+  catch (e) { alertMsg(e); }
+}
+async function cancel() {
+  try { await api(`/api/offers/${cur.offer_id}/cancel`, {method: 'POST'}); load(); } catch (e) { alertMsg(e); }
+}
+function alertMsg(e) {
+  app.insertAdjacentHTML('afterbegin', `<div class="card" style="border-color:var(--red)"><b class="bad">${esc(e.message)}</b></div>`);
+  if (e.code === 'taken' || (e.code || '').startsWith('offer_')) setTimeout(load, 1500);
+}
+load();
+</script>
+</body>
+</html>

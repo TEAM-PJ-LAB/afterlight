@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AFTERLIGHT 가상 시연</title>
+<meta name="claude:search" content="AFTERLIGHT 시제품을 하드웨어 없이 브라우저 하나로 돌려 보는 시연 페이지. 라즈베리파이 허브 코드를 그대로 실행하고, 상황판 모니터·손님 폰 다섯 대·사장님 폰·ESP32 가게 단말을 가상 네트워크로 연결한다. S2 자동 시연 버튼을 누르면 퇴장 인파 배분부터 방문 확인, 단말 버튼, 와이파이 끊김 복구까지 차례로 보여 준다. 어두운 남색 바탕에 주황 강조색의 관제실 같은 화면.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css">
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#141b31;--panel2:#101730;--line:#263152;--ink:#eef2ff;--mute:#9aa6c8;--amber:#ffb547;--amber-ink:#1a1206;--green:#4ade80;--red:#f87171;--blue:#7aa2ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Pretendard Variable",Pretendard,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+button{font:inherit;color:inherit;cursor:pointer;border:0;border-radius:10px;min-height:44px;padding:0 16px}
+button:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:18px 20px 12px;max-width:1640px;margin:0 auto}
+header h1{font-size:clamp(26px,3vw,40px);line-height:1.05;margin:0;font-weight:800;letter-spacing:-.01em}
+header h1 i{display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--amber);box-shadow:0 0 18px var(--amber);margin-right:12px;vertical-align:middle}
+header p{margin:4px 0 0;color:var(--mute);max-width:70ch;font-size:15px}
+.ctl{display:flex;gap:10px;margin-left:auto;flex-wrap:wrap}
+.go{background:var(--amber);color:var(--amber-ink);font-weight:800;font-size:17px}
+.ghost{background:transparent;border:1px solid var(--line);color:var(--ink)}
+.cap{max-width:1640px;margin:0 auto;padding:0 20px}
+.cap div{display:flex;gap:14px;align-items:baseline;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--amber);border-radius:12px;padding:10px 16px;font-size:17px;min-height:52px}
+.cap b{color:var(--amber);white-space:nowrap;font-variant-numeric:tabular-nums}
+</style>
+<header>
+  <div><h1><i></i>AFTERLIGHT 가상 시연</h1>
+  <p>라즈베리파이 허브의 실제 코드(afterlight 패키지·FastAPI 앱)를 브라우저 안 파이썬으로 그대로 돌리고, 허브·가게 단말·손님 폰 사이의 통신만 소프트웨어로 바꿨습니다. 장비 없이 이 링크 하나로 전체 흐름이 돌아갑니다.</p></div>
+  <div class="ctl"><button class="go" id="play" disabled>▶ S2 자동 시연</button><button class="ghost" id="again" disabled>처음부터</button><button class="ghost" id="wide">상황판 크게</button></div>
+</header>
+<div class="cap"><div id="cap"><b id="capn">부팅</b><span id="capt">가상 라즈베리파이를 켜는 중이에요…</span></div></div>
+
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px;padding:14px 20px 28px;max-width:1640px;margin:0 auto}
+main.wide{grid-template-columns:minmax(0,1fr)}
+@media(max-width:1180px){main{grid-template-columns:minmax(0,1fr)}}
+h2{font-size:15px;font-weight:700;color:var(--mute);margin:0 0 8px;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline}
+h2 em{font-style:normal;color:var(--ink)}
+.mon{background:#05070f;border:12px solid #1a2242;border-bottom-width:22px;border-radius:14px;position:relative;aspect-ratio:1440/860;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.5)}
+.mon iframe,.scr iframe{position:absolute;left:0;top:0;border:0;transform-origin:0 0;background:var(--bg)}
+.mon iframe{width:1440px;height:860px}
+#boot{position:absolute;inset:0;display:grid;place-content:center;gap:10px;padding:24px;background:radial-gradient(circle at 50% 40%,#16204a,#05070f 70%);z-index:2}
+#boot ol{margin:0;padding:0;list-style:none;display:grid;gap:8px;font-size:clamp(14px,1.6vw,18px)}
+#boot li{color:#5b6690}#boot li.on{color:var(--ink)}#boot li.on::before{content:'◌ ';color:var(--amber)}#boot li.ok{color:var(--green)}#boot li.ok::before{content:'✓ '}
+#boot li::before{content:'· '}
+#boot small{color:var(--mute);font-size:13px;min-height:20px}
+#boot .bad{color:var(--red);font-weight:700}
+</style>
+<main id="main">
+  <section>
+    <h2>허브 HDMI 모니터 <em>상황판 · 운영자 콘솔</em><span style="margin-left:auto" id="kst" class="mono"></span></h2>
+    <div class="mon" id="mon">
+      <div id="boot"><ol id="stages">
+        <li>파이썬 런타임 받기 (Pyodide 0.27.7 · 파이썬 3.12)</li>
+        <li>numpy · sqlite3 · pydantic · anyio · ssl 받기</li>
+        <li>허브 코드·가게 1,896곳·녹화 인구 받기</li>
+        <li>허브 켜기 (FastAPI 앱 · 배분 엔진 · SQLite 원장)</li>
+        <li>시연 가게 5곳 등록 · 단말 연결 (demo_seed.py 순서)</li>
+      </ol><small id="bootsub"></small></div>
+    </div>
+  </section>
+
+  <style>
+  .pi{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;gap:12px;align-content:start}
+  .pi .hd{display:flex;align-items:center;gap:10px}
+  .pi .hd b{font-size:18px;white-space:nowrap}.pi .hd button{white-space:nowrap}
+  .dot{width:10px;height:10px;border-radius:50%;background:#5b6690;flex:none}
+  .dot.on{background:var(--green);box-shadow:0 0 10px var(--green)}.dot.off{background:var(--red)}
+  .svc{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+  .svc div{display:block}.svc .dot{display:inline-block;margin-right:6px}.svc b{color:var(--ink);font-weight:600}
+  .st{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .st div{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+  .st span{display:block;color:var(--mute);font-size:12px}.st b{font-size:22px;font-variant-numeric:tabular-nums}
+  .pw{background:#2a1416;color:var(--red);border:1px solid #4a2228;font-weight:700}
+  .pw.off{background:var(--green);color:#06210f;border:0}
+  #net{height:340px;overflow:auto;font-size:12.5px;background:#070b18;border:1px solid var(--line);border-radius:10px}
+  #net div{display:grid;grid-template-columns:62px 92px minmax(0,1fr) 34px 46px;gap:6px;padding:3px 8px;border-bottom:1px solid #141b31;white-space:nowrap}
+  #net div>*{overflow:hidden;text-overflow:ellipsis}
+  #net .e{color:var(--red)}#net .s{color:var(--green)}
+  @media(max-width:600px){#net div{grid-template-columns:54px 76px minmax(0,1fr) 34px}#net div i:last-child{display:none}}
+  </style>
+  <aside class="pi">
+    <div class="hd"><span class="dot" id="pidot"></span><b>라즈베리파이 허브 (가상)</b><button class="pw" id="power" style="margin-left:auto" disabled>전원 뽑기</button></div>
+    <div class="svc">
+      <div><span class="dot" id="d1"></span><b>afterlight-server</b> FastAPI 앱 · <span id="pyv">파이썬</span></div>
+      <div><span class="dot" id="d2"></span><b>수집기</b> 녹화 재생(서울 실시간 API는 이 페이지에서 못 부름)</div>
+      <div><span class="dot" id="d3"></span><b>터널</b> 손님 폰 → LTE → 터널 → 허브</div>
+    </div>
+    <div class="st" id="st"></div>
+    <h2 style="margin:0">가상 네트워크 <em>요청 · 응답 · 왕복 시간</em></h2>
+    <div id="net" class="mono" aria-live="off"></div>
+  </aside>
+
+  <style>
+  .field{grid-column:1/-1;display:grid;grid-template-columns:repeat(6,minmax(0,1fr)) 290px;gap:14px;align-items:start}
+  @media(max-width:1100px){.field{display:flex;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x mandatory}.dev{flex:none;width:200px;scroll-snap-align:start}.dev:last-child{width:290px}}
+  .dev h3{font-size:14px;margin:0 0 6px;color:var(--mute);font-weight:600;display:flex;gap:6px;align-items:center}
+  .dev h3 b{color:var(--ink)}
+  .ph{background:#1a2242;border-radius:clamp(18px,2vw,30px);padding:clamp(6px,.6vw,9px);box-shadow:0 14px 40px rgba(0,0,0,.45)}
+  .ph.big{position:fixed;z-index:50;left:50%;top:50%;transform:translate(-50%,-50%);width:min(420px,92vw,calc(46vh));box-shadow:0 0 0 100vmax rgba(3,5,12,.78)}
+  .scr{position:relative;aspect-ratio:390/800;border-radius:22px;overflow:hidden;background:#05070f}
+  .scr iframe{width:390px;height:800px}
+  .qrb{position:absolute;inset:0;display:grid;place-content:center;gap:10px;text-align:center;background:linear-gradient(#0d1430,#05070f);z-index:1;padding:12px;color:var(--mute);font-size:13px}
+  .qrb button{background:var(--amber);color:var(--amber-ink);font-weight:800}
+  .qrb svg{margin:0 auto;opacity:.8}
+  .tiny{font-size:12px;color:var(--mute);margin-top:6px;display:flex;justify-content:space-between;gap:6px}
+  .tiny button{min-height:30px;padding:0 10px;font-size:12px;background:var(--panel);border:1px solid var(--line)}
+  </style>
+  <section class="field" id="field" aria-label="현장 기기"></section>
+
+  <style>
+  .esp{background:#0d3b38;border:2px solid #155a54;border-radius:14px;padding:12px;color:#d9f7f0;box-shadow:0 14px 40px rgba(0,0,0,.45);background-image:radial-gradient(#145a53 1px,transparent 1px);background-size:10px 10px}
+  .esp .chip{background:#1b1f24;border:1px solid #2c333b;border-radius:6px;padding:8px;font-size:12px;color:#9fb3c8;display:flex;justify-content:space-between}
+  .esp .row{display:flex;align-items:center;gap:12px;margin-top:12px}
+  .led{width:26px;height:26px;border-radius:50%;background:#3a1c0c;border:2px solid #000;flex:none}
+  .led.on{background:var(--amber);box-shadow:0 0 22px 6px rgba(255,181,71,.8)}
+  .key{width:72px;height:72px;border-radius:50%;background:#20262e;border:4px solid #3b444f;color:#fff;font-size:34px;font-weight:900;padding:0;box-shadow:inset 0 -6px 0 rgba(0,0,0,.4)}
+  .key:active{transform:translateY(2px);box-shadow:none}
+  .key.p{background:#3a2a10;border-color:var(--amber);color:var(--amber)}
+  .sw{display:flex;gap:8px;margin-top:10px}.sw button{flex:1;min-height:36px;font-size:13px;background:#0a2826;border:1px solid #1c6b63;color:#d9f7f0}
+  .sw button.x{background:#3a1416;border-color:#7a2a30;color:#ffb3b3}
+  .serial{margin-top:10px;background:#03100e;border:1px solid #1c6b63;border-radius:8px;padding:8px;height:132px;overflow:auto;font-size:11.5px;color:#7ef0c6;white-space:pre-wrap;word-break:break-all}
+  .esp small{display:block;color:#9fd8cc;font-size:12px;margin-top:6px}
+  </style>
+  <section style="grid-column:1/-1">
+    <details style="background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px">
+      <summary style="cursor:pointer;font-weight:700">무엇이 진짜이고 무엇을 흉내 냈나</summary>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:10px;font-size:15px;color:var(--mute)">
+        <div><b style="color:var(--green)">그대로 돌리는 것</b><br>허브 코드 원본(hub.py·engine.py·api.py·db.py·config.py), 화면 3개(상황판·손님·사장님), 배분 계산, SQLite 원장, 세션 쿠키 서명, 단말 토큰·seq 중복 처리. 같은 S2 조건에서 노트북 파이썬과 결과가 한 자리까지 같음을 대조했습니다(같은 5곳, 배정 10팀, 1순위 5명 모두 다름, 예측 이탈 440.16 → 435.86팀).</div>
+        <div><b style="color:var(--amber)">소프트웨어로 바꾼 것</b><br>HTTP → 가상 네트워크(지연 가정: 와이파이 3~15ms, LTE·터널 35~90ms). 웹 서버 스레드 → 바로 호출. ESP32 펌웨어 → 같은 규칙의 자바스크립트(seq·대기열 32개·5초 재시도·2초 시간 제한·LED). 지도 타일 → 같은 OSM 도보망 선. 실시간 인구 수집 → 12/18 녹화 재생.</div>
+        <div><b style="color:var(--red)">이 페이지가 못 하는 것</b><br>서울 실시간 API 호출, 실제 폰 카메라·QR, 여러 사람이 한 허브에 접속(허브는 이 브라우저 안에 하나). 상황판 QR은 이 시연 페이지 주소를 담고, 찍은 폰에서는 따로 허브가 켜집니다. 보상 1원당 증분 매출은 실측이 아닌 모델 추정입니다.</div>
+      </div>
+    </details>
+  </section>
+</main>
+
+<script>
+{
+const CDN = window.AL_PYODIDE || 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
+const PUBLIC = 'https://claude.ai/artifact/TzsYJmrqNSfRMsJGFGS64x';      // 상황판 QR: 이 시연 페이지
+const REPLAY = '2026-12-18 19:00';                     // 녹화 재생 시작(퇴장 물결이 보이는 저녁)
+const DEV_TOKEN = 'esp32-demo-token-0001';
+const ADMIN = 'adm-' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rnd = ([a, b]) => a + Math.random() * (b - a);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const won = n => Math.round(n).toLocaleString('ko-KR') + '원';
+const hhmmss = () => new Date().toLocaleTimeString('en-GB', {timeZone: 'Asia/Seoul', hour12: false});
+
+// ---------- 기기와 연결 경로 ----------
+const DEV = {
+  kiosk: {label: '상황판 모니터', short: '모니터', ip: '127.0.0.1', lat: [1, 3], c: '#7aa2ff'},
+  laptop: {label: '운영자 노트북', short: '운영자', ip: '192.168.0.20', lat: [3, 10], c: '#c4b5fd'},
+  esp32: {label: '가게 단말', short: 'ESP32', ip: '192.168.0.40', lat: [4, 15], c: '#5eead4'},
+  owner: {label: '사장님 폰', short: '사장님', ip: '127.0.0.1', fwd: '211.36.142.17', lat: [35, 80], c: '#fbbf24'},
+};
+for (let i = 1; i <= 5; i++) DEV['p' + i] = {label: '손님 ' + i, short: '손님' + i, ip: '127.0.0.1', fwd: `223.38.${20 + i}.${100 + i * 7}`, lat: [35, 90], c: '#f9a8d4'};
+const FRAMES = {};
+let py, PI, hubOn = false, rid = 0, nReq = 0, sumMs = 0;
+
+// ---------- 가상 네트워크: 기기 → (지연) → 허브(ASGI) → (지연) → 기기 ----------
+const LOG = [];
+function log(dev, method, url, status, ms, hubMs) {
+  LOG.unshift({t: hhmmss(), dev, method, url, status, ms, hubMs});
+  if (LOG.length > 120) LOG.length = 120;
+  drawLog();
+}
+let logPend = false;
+function drawLog() {
+  if (logPend) return; logPend = true;
+  requestAnimationFrame(() => {
+    logPend = false;
+    $('net').innerHTML = LOG.slice(0, 60).map(e => `<div><i>${e.t}</i><i style="color:${DEV[e.dev].c}">${esc(DEV[e.dev].short)} → 허브</i><i title="${esc(e.url)}">${esc(e.method)} ${esc(e.url)}</i><i class="${e.status >= 400 || e.status < 0 ? 'e' : e.status === 'SSE' ? 's' : ''}">${e.status < 0 ? '끊김' : e.status}</i><i>${e.ms == null ? '' : Math.round(e.ms) + 'ms'}</i></div>`).join('');
+  });
+}
+async function hubCall(dev, method, url, headers = [], body = '', sink) {
+  const d = DEV[dev], t0 = performance.now();
+  await sleep(rnd(d.lat) / 2);                                   // 올라가는 길
+  if (!hubOn || d.off) {
+    await sleep(rnd(d.lat) / 2);
+    if (!sink) log(dev, method, url, -1, performance.now() - t0);
+    throw Object.assign(new Error('허브에 닿지 않음'), {net: true});
+  }
+  const hs = headers.filter(([k]) => !/^(cookie|cf-connecting-ip|host)$/i.test(k));
+  const ck = Object.entries(d.jar ||= {}).map(([k, v]) => `${k}=${v}`).join('; ');
+  if (ck) hs.push(['cookie', ck]);
+  if (d.fwd) hs.push(['cf-connecting-ip', d.fwd]);           // 터널이 붙이는 손님 IP(허브는 127.0.0.1에서 온 이 헤더만 믿는다)
+  const [path, query = ''] = url.split('?');
+  const id = String(++rid), parts = [];
+  let status = 0, rh = [], hubMs = 0;
+  const th = performance.now();
+  const job = PI.request(id, d.ip, method, path, query, JSON.stringify(hs), body || '',
+    (st, h) => { status = st; rh = JSON.parse(h); hubMs = performance.now() - th; sink?.start(st, id); },
+    (t) => sink ? sink.chunk(t) : parts.push(t));
+  try { await job; } finally { try { job.destroy(); } catch (e) { /* 이미 정리됨 */ } }
+  for (const [k, v] of rh) if (k === 'set-cookie') { const [kv] = v.split(';'); const i = kv.indexOf('='); d.jar[kv.slice(0, i)] = kv.slice(i + 1); }
+  const out = {status, headers: rh.filter(([k]) => k !== 'set-cookie'), body: parts.join('')};
+  if (sink) return out;
+  await sleep(rnd(d.lat) / 2);                                   // 내려오는 길
+  nReq++; sumMs += hubMs;
+  log(dev, method, url, status, performance.now() - t0, hubMs);
+  observe(dev, method, path, status, out.body, body);
+  return out;
+}
+const STREAMS = new Map();
+async function openStream(dev, win, sid, url) {
+  const half = (DEV[dev].lat[0] + DEV[dev].lat[1]) / 4, key = dev + ':' + sid;
+  const post = x => setTimeout(() => win.postMessage({al: 1, t: 'sse', id: sid, ...x}, '*'), half);
+  const sink = {start: (st, id) => { sink.rid = id; if (st === 200) { post({k: 'open'}); log(dev, 'GET', url, 'SSE', null); } }, chunk: t => post({k: 'data', text: t})};
+  STREAMS.set(key, sink);
+  try { await hubCall(dev, 'GET', url, [], '', sink); } catch (e) { /* 닿지 않음 */ }
+  STREAMS.delete(key); post({k: 'err'});
+}
+function dropStreams(dev) { for (const [k, s] of STREAMS) if (!dev || k.startsWith(dev + ':')) s.rid && PI.disconnect(s.rid); }
+const DID = new Map(), HELLO = {};
+addEventListener('message', async e => {
+  const m = e.data;
+  if (!m || !m.al || !m.dev) return;
+  const fr = FRAMES[m.dev];
+  if (!fr || e.source !== fr.contentWindow) return;
+  const reply = x => e.source.postMessage({al: 1, ...x}, '*');
+  if (m.t === 'req') {
+    try { const r = await hubCall(m.dev, m.method, m.url, m.headers, m.body); reply({t: 'res', id: m.id, status: r.status, headers: r.headers, body: r.body}); }
+    catch (err) { reply({t: 'res', id: m.id, err: 1}); }
+  } else if (m.t === 'sse-open') openStream(m.dev, e.source, m.id, m.url);
+  else if (m.t === 'sse-close') { const s = STREAMS.get(m.dev + ':' + m.id); s?.rid && PI.disconnect(s.rid); }
+  else if (m.t === 'did') DID.get(m.id)?.(m.ok);
+  else if (m.t === 'hello') { dropStreams(m.dev); HELLO[m.dev]?.(); }
+});
+let didN = 0;
+async function tap(dev, sel, text, value, timeout = 15000, back = false) {        // 화면의 버튼을 사람처럼 누른다
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) {
+    if (stop) throw new Error('멈춤');
+    const id = ++didN;
+    const ok = await new Promise(r => { DID.set(id, r); FRAMES[dev].contentWindow.postMessage({al: 1, t: 'do', id, sel, text, value, back}, '*'); setTimeout(() => r(false), 1500); });
+    DID.delete(id);
+    if (ok) return;
+    await sleep(300);
+  }
+  throw new Error(`${DEV[dev].label} 화면에서 '${text || sel}'을 찾지 못했어요`);
+}
+async function until(fn, timeout = 20000, what = '응답') {
+  const t0 = Date.now();
+  while (!fn()) { if (stop) throw new Error('멈춤'); if (Date.now() - t0 > timeout) throw new Error(what + '이 오지 않았어요'); await sleep(120); }
+}
+
+// ---------- 오가는 응답에서 시연 상태를 읽는다 ----------
+const OWN = {};
+let STORE1 = null, LAST = null, WAVES = 0;
+function observe(dev, method, path, status, text, reqBody) {
+  if (status >= 400) return;
+  let j; try { j = JSON.parse(text); } catch (e) { return; }
+  const p = PHONES.find(x => x.dev === dev);
+  if (p && path === '/api/offers' && j.status === 'offered') p.offer = j;
+  if (p && path.endsWith('/choose')) { p.code = j.code; p.store = j.chosen_store; }
+  if (dev === 'owner' && path === '/api/store/visits') {
+    const code = (JSON.parse(reqBody || '{}').code || '').trim(), q = PHONES.find(x => x.code === code);
+    if (q) q.paid = j.reward;
+  }
+  if (dev === 'owner' && path === '/api/store/me') ownerReady = j.store_id;
+  if (path === '/api/board/state') LAST = j;
+  if (path === '/api/admin/waves' && method === 'POST') WAVES++;
+}
+
+// ---------- 손님 폰 5대 · 사장님 폰 · ESP32 단말 ----------
+const QRICON = '<svg width="56" height="56" viewBox="0 0 7 7" fill="#9aa6c8"><path d="M0 0h3v3H0zM4 0h3v3H4zM0 4h3v3H0zM1 1h1v1H1zM5 1h1v1H5zM1 5h1v1H1zM4 4h1v1H4zM6 4h1v1H6zM5 5h1v1H5zM4 6h1v1H4zM6 6h1v1H6z" fill-rule="evenodd"/></svg>';
+function frame(dev) {
+  const f = document.createElement('iframe');
+  f.name = dev; f.title = DEV[dev].label; f.src = 'about:blank';
+  return FRAMES[dev] = f;
+}
+function screen(dev, w) {
+  const f = frame(dev);
+  const box = document.createElement('div'); box.className = 'scr'; box.append(f);
+  new ResizeObserver(() => { f.style.transform = `scale(${box.clientWidth / w})`; }).observe(box);
+  return box;
+}
+class Phone {
+  constructor(i) {
+    this.dev = 'p' + i;
+    const el = document.createElement('div'); el.className = 'dev';
+    el.innerHTML = `<h3><b>손님 ${i}</b> · LTE</h3><div class="ph"></div><div class="tiny"><span id="${this.dev}s">대기</span><button>크게</button></div>`;
+    this.scr = screen(this.dev, 390);
+    this.cover = document.createElement('div'); this.cover.className = 'qrb';
+    this.cover.innerHTML = `${QRICON}<span>DDP 출구 QR</span><button>QR 찍기</button>`;
+    this.cover.querySelector('button').onclick = () => this.scan();
+    this.scr.append(this.cover);
+    el.querySelector('.ph').append(this.scr);
+    el.querySelector('.tiny button').onclick = e => zoom(el.querySelector('.ph'), e.target);
+    this.el = el; this.reset();
+  }
+  reset() { DEV[this.dev].jar = {}; this.offer = this.code = this.store = this.paid = null; FRAMES[this.dev].src = 'about:blank'; this.cover.style.display = ''; }
+  scan() { this.cover.style.display = 'none'; FRAMES[this.dev].src = 'citizen.html?o=ddp'; }
+  status() { return this.paid != null ? `보상 ${won(this.paid)}` : this.code ? `코드 ${this.code}` : this.offer ? '추천 받음' : this.cover.style.display === 'none' ? '여는 중' : '대기'; }
+}
+let ownerReady = null;
+async function openOwner(sid) {
+  ownerReady = null;
+  $('ownname').textContent = OWN[sid].name;
+  FRAMES.owner.src = 'owner.html?t=' + encodeURIComponent(OWN[sid].token);
+  await until(() => ownerReady === sid, 15000, '사장님 화면');
+}
+
+class Esp32 {                                       // firmware/esp32_terminal.ino와 같은 규칙
+  constructor() { this.flash = {seq: 0, q: []}; this.power = true; this.wifi = true; this.lines = []; }
+  boot() {
+    this.t0 = performance.now(); this.lastSeq = this.flash.seq; this.q = this.flash.q.map(x => ({...x}));
+    this.lastTry = this.lastPoll = 0; this.failing = this.online = this.authBad = this.busy = false;
+    this.blinkLeft = this.blinkAt = 0; this.led = false;
+    this.serial(`AFTERLIGHT 단말 esp32-01 시작, seq=${this.lastSeq}, 못 보낸 누름 ${this.q.length}개`);
+  }
+  ms() { return performance.now() - this.t0; }
+  serial(s) { this.lines.push(s); if (this.lines.length > 40) this.lines.shift(); const el = $('serial'); el.textContent = this.lines.join('\n'); el.scrollTop = 1e9; }
+  save() { this.flash.q = this.q.map(x => ({...x})); }
+  press(d) {
+    if (!this.power) return;
+    if (this.q.length === 32) { this.blink(3); return; }
+    this.lastSeq++; this.flash.seq = this.lastSeq;              // 보내기 전에 플래시에 저장
+    this.q.push({d, seq: this.lastSeq}); this.save(); this.lastTry = 0; this.draw();
+  }
+  blink(n) { this.blinkLeft = n * 2; this.blinkAt = 0; }
+  async http(method, path, body) {                             // HTTPClient 2초 제한. 같은 망 → 안 되면 공개 주소
+    for (let k = 0; k < 2; k++) {
+      try {
+        return await Promise.race([hubCall('esp32', method, path, [['x-device-token', DEV_TOKEN], ['content-type', 'application/json']], body),
+          sleep(2000).then(() => { throw new Error('timeout'); })]);
+      } catch (e) { if (!this.power) break; }
+    }
+    return {status: -1, body: ''};
+  }
+  async sendLoop() {
+    if (!this.q.length || !this.wifi) return;
+    if (this.lastTry && this.ms() - this.lastTry < 5000) return;    // 실패하면 5초마다 같은 seq로 다시
+    this.lastTry = this.ms() || 1;
+    const p = this.q[0];
+    const r = await this.http('POST', '/api/device/tables', JSON.stringify({device_id: 'esp32-01', delta: p.d, seq: p.seq}));
+    if (!this.power) return;
+    if (r.status === 200) {
+      this.q.shift(); this.lastTry = 0; this.online = true; this.authBad = false; this.save(); this.failing = false; this.blink(1);
+      this.serial(`반영 seq=${p.seq} ${r.body}`);
+    } else {
+      if (!this.failing) this.blink(3);
+      this.failing = true; this.online = r.status > 0;
+      this.serial(`실패 seq=${p.seq} code=${r.status} ${r.body}`);
+      if (r.status === 401) this.authBad = true;
+      if ([401, 409, 422].includes(r.status)) { this.q.shift(); this.lastTry = 0; this.save(); }
+    }
+  }
+  async pollLoop() {
+    if (this.ms() - this.lastPoll < 10000 || !this.wifi) return;
+    this.lastPoll = this.ms();
+    const r = await this.http('GET', '/api/device/state?device_id=esp32-01', '');
+    if (!this.power) return;
+    this.online = r.status === 200;
+    if (r.status === 401) this.authBad = true; else if (r.status === 200) this.authBad = false;
+    this.serial(`상태 ${r.status} ${r.body}`);
+  }
+  async tick() {
+    if (!this.power) { this.setLed(false); return; }
+    if (!this.busy) { this.busy = true; try { await this.sendLoop(); await this.pollLoop(); } finally { this.busy = false; } }
+    if (!this.wifi) this.online = false;
+    const now = this.ms();                                       // LED: 1번 반영 · 3번 실패 · 1초 간격 끊김 · 빠르게 토큰 틀림
+    if (this.blinkLeft) { if (now - this.blinkAt >= 150) { this.setLed(!this.led); this.blinkAt = now; this.blinkLeft--; } }
+    else { const want = this.authBad ? Math.floor(now / 120) % 2 === 1 : (this.online ? false : Math.floor(now / 1000) % 2 === 1); if (want !== this.led) this.setLed(want); }
+    this.draw();
+  }
+  setLed(v) { this.led = v; $('led').classList.toggle('on', v); }
+  draw() {
+    $('espq').textContent = this.power ? `와이파이 ${this.wifi ? '연결' : '끊김'} · 못 보낸 누름 ${this.q.length}개 · seq ${this.lastSeq}` : '전원 꺼짐 (못 보낸 누름은 플래시에 남음)';
+    $('wifi').textContent = this.wifi ? '와이파이 끊기' : '와이파이 다시 연결'; $('wifi').classList.toggle('x', !this.wifi);
+    $('epow').textContent = this.power ? '전원 끄기' : '전원 켜기'; $('epow').classList.toggle('x', !this.power);
+  }
+  setWifi(v) { this.wifi = v; if (!v) this.online = false; this.serial(v ? 'WiFi 연결됨' : 'WiFi 끊김'); this.draw(); }
+  setPower(v) { this.power = v; if (v) this.boot(); else this.setLed(false); this.draw(); }
+}
+let zoomed = null;                                   // 크게: 자리만 띄워서(프레임을 옮기면 화면이 다시 열린다)
+function zoom(ph, btn) {
+  if (zoomed && zoomed[0] !== ph) zoom(...zoomed);
+  const on = ph.classList.toggle('big'); btn.textContent = on ? '작게' : '크게'; zoomed = on ? [ph, btn] : null;
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && zoomed) zoom(...zoomed); });
+const PHONES = [1, 2, 3, 4, 5].map(i => new Phone(i));
+const ESP = new Esp32();
+{
+  const f = $('field');
+  for (const p of PHONES) f.append(p.el);
+  const o = document.createElement('div'); o.className = 'dev';
+  o.innerHTML = `<h3><b>사장님 폰</b> · <span id="ownname">가게</span></h3><div class="ph"></div><div class="tiny"><span>방문 확인 · 테이블 +/−</span><button>크게</button></div>`;
+  o.querySelector('.ph').append(screen('owner', 390));
+  o.querySelector('.tiny button').onclick = e => zoom(o.querySelector('.ph'), e.target);
+  f.append(o);
+  const e = document.createElement('div'); e.className = 'dev';
+  e.innerHTML = `<h3><b>ESP32 가게 단말</b> · esp32-01 · <span id="espname"></span></h3>
+    <div class="esp"><div class="chip mono"><span>ESP32-WROOM-32</span><span>GPIO18 + · 19 − · 2 LED</span></div>
+    <div class="row"><div class="led" id="led" title="LED"></div><button class="key" id="kminus" aria-label="한 테이블 비었음">−</button><button class="key p" id="kplus" aria-label="한 테이블 찼음">+</button></div>
+    <small>손님이 앉으면 +, 나가면 −. LED 1번 반영 · 3번 실패 · 1초 간격 끊김</small>
+    <div class="sw"><button id="wifi">와이파이 끊기</button><button id="epow">전원 끄기</button></div>
+    <small id="espq" class="mono"></small>
+    <div class="serial mono" id="serial" aria-label="시리얼 모니터"></div></div>`;
+  f.append(e);
+  $('kplus').onclick = () => ESP.press(1);
+  $('kminus').onclick = () => ESP.press(-1);
+  $('wifi').onclick = () => ESP.setWifi(!ESP.wifi);
+  $('epow').onclick = () => ESP.setPower(!ESP.power);
+  const mon = $('mon');
+  mon.append(frame('kiosk'));
+  new ResizeObserver(() => { FRAMES.kiosk.style.transform = `scale(${mon.clientWidth / 1440})`; }).observe(mon);
+}
+
+// ---------- 허브 켜기 · 끄기 ----------
+function stage(i, sub = '') {
+  [...$('stages').children].forEach((li, k) => li.className = k < i ? 'ok' : k === i ? 'on' : '');
+  $('bootsub').textContent = sub;
+}
+// 아티팩트 페이지는 외부 주소로 fetch를 못 한다(스크립트만 됨). Pyodide 스크립트는 CDN에서, Pyodide가 fetch로 받는
+// wasm·표준 라이브러리·패키지는 같은 0.27.7 배포판을 이 페이지 자기 파일(pyo/, base64 텍스트)에서 준다.
+const realFetch = window.fetch.bind(window);
+let gotBytes = 0;
+function unb64(t) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(t);
+  const s = atob(t), u = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+window.fetch = (u, o) => {
+  const s = typeof u === 'string' ? u : u instanceof URL ? u.href : u.url;
+  if (!s.startsWith(CDN)) return realFetch(u, o);
+  const name = s.slice(CDN.length).split(/[?#]/)[0];
+  if (name.endsWith('.json')) return realFetch('pyo/' + name);
+  return realFetch('pyo/' + name + '.txt').then(async r => {
+    if (!r.ok) return r;
+    const b = unb64(await r.text());
+    gotBytes += b.length; $('bootsub').textContent = `받은 파일 ${(gotBytes / 1e6).toFixed(1)}MB / 약 20MB`;
+    return new Response(b, {headers: {'Content-Type': name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream'}});
+  });
+};
+const loadScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error(src + ' 를 받지 못했어요')); document.head.append(s); });
+function writeBundle(text) {
+  const files = JSON.parse(text).files;
+  for (const [p, t] of Object.entries(files)) { const full = '/al/' + p; py.FS.mkdirTree(full.slice(0, full.lastIndexOf('/'))); py.FS.writeFile(full, t); }
+  return Object.keys(files).length;
+}
+let POP = '[]';
+async function startHub() {
+  PI = py.runPython(`bridge.VirtualPi(${JSON.stringify(ADMIN)}, 'demo-session-key', ${JSON.stringify(PUBLIC)})`);
+  await PI.boot(POP);
+  hubOn = true;
+  $('pyv').textContent = '파이썬 ' + JSON.parse(PI.stats()).python + ' (wasm)';
+}
+async function admin(method, url, body) {
+  const r = await hubCall('laptop', method, url, [['x-admin-token', ADMIN], ['content-type', 'application/json']], body == null ? '' : JSON.stringify(body));
+  const j = r.body ? JSON.parse(r.body) : {};
+  if (r.status >= 400) throw new Error(j.message || r.status);
+  return j;
+}
+function spreadPick(stores, dist, n, gap) {                       // tools/demo_seed.py와 같은 규칙
+  const out = [];
+  for (const s of [...stores].sort((a, b) => Math.abs(a.dist - dist) - Math.abs(b.dist - dist))) {
+    if (out.every(t => Math.hypot((s.lon - t.lon) * 88200, (s.lat - t.lat) * 110540) >= gap)) out.push(s);
+    if (out.length === n) break;
+  }
+  return out;
+}
+async function seed() {
+  const st = await admin('GET', '/api/board/stores?area=ddp');
+  const pick = spreadPick(st.stores, 900, 5, 30);
+  for (const s of pick) {
+    const r = await admin('POST', `/api/admin/stores/${s.id}/register`, {total: 10, used: 7, open_from: '00:00', open_to: '23:59'});
+    OWN[s.id] = {name: s.name, dist: s.dist, token: r.owner_url.split('/').pop()};
+  }
+  STORE1 = pick[0].id;
+  await admin('POST', '/api/admin/devices', {device_id: 'esp32-01', store_id: STORE1, token: DEV_TOKEN});
+  await admin('POST', '/api/admin/replay', {start: REPLAY, speed: 1});
+  $('espname').textContent = OWN[STORE1].name;
+}
+async function power() {
+  const btn = $('power'); btn.disabled = true;
+  if (hubOn) {
+    hubOn = false; dropStreams();
+    await PI.shutdown();
+    btn.textContent = '전원 꽂기'; btn.classList.add('off');
+    caption('허브', '전원을 뽑았어요. 화면에는 연결 끊김이 뜨고, 단말은 누름을 플래시에 쌓아 둡니다. 다시 꽂으면 같은 DB로 켜져요.');
+  } else {
+    btn.textContent = '켜는 중…';
+    await startHub();
+    await admin('POST', '/api/admin/replay', {start: REPLAY, speed: 1});
+    btn.textContent = '전원 뽑기'; btn.classList.remove('off');
+    caption('허브', '다시 켰어요. 지급 원장·등록 가게·단말은 DB에 그대로 남아 있어요(PRD T13).');
+  }
+  btn.disabled = false; drawPi();
+}
+function drawPi() {
+  for (const id of ['pidot', 'd1', 'd3']) $(id).className = 'dot ' + (hubOn ? 'on' : 'off');
+  $('d2').className = 'dot ' + (hubOn ? 'on' : 'off');
+  if (!hubOn || !PI) { $('st').innerHTML = '<div style="grid-column:1/-1"><span>상태</span><b>꺼짐</b></div>'; return; }
+  const s = JSON.parse(PI.stats());
+  const t = [['등록 가게', s.stores_registered + '곳'], ['회차', s.waves], ['추천', s.offers], ['지급', s.ledger + '건'], ['지급액', won(s.paid)], ['요청', nReq.toLocaleString()],
+    ['허브 처리 평균', nReq ? (sumMs / nReq).toFixed(1) + 'ms' : '–'], ['이벤트', s.events], ['녹화 인구', s.population + '건']];
+  $('st').innerHTML = t.map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('');
+  PHONES.forEach(p => { $(p.dev + 's').textContent = p.status(); });
+}
+
+// ---------- S2 자동 시연 ----------
+let running = false, stop = false;
+function caption(n, t) { $('capn').textContent = n; $('capt').textContent = t; }
+const STEPS = [
+  ['운영자가 상황판 콘솔에서 "S2 시연 설정"을 눌러요 (출구 DDP 하나, 퇴장 5,000명)', async () => { await tap('kiosk', 'button', 'S2 시연 설정', null, 15000, true); await sleep(900); }],
+  ['"회차 종료 → 배분": 퇴장 인파를 골목 가게의 빈 테이블만큼 나눠요', async () => {
+    const w0 = WAVES; await tap('kiosk', 'button.go', null, null, 15000, true);
+    await until(() => WAVES > w0, 15000, '배분 결과'); await sleep(1500); }],
+  ['손님 5명이 동시에 DDP 출구 QR을 찍어요 (LTE → 터널 → 허브)', async () => { PHONES.forEach(p => p.scan()); await until(() => PHONES.every(p => p.offer), 25000, '추천'); await sleep(1800); }],
+  ['1순위가 다섯 명 모두 다른 가게로 갈려요. 각자 첫 가게를 고르면 6자리 방문 코드가 나와요', async () => {
+    for (const p of PHONES) { await tap(p.dev, '.card.first .btn'); await sleep(350); }
+    await until(() => PHONES.every(p => p.code), 20000, '방문 코드'); await sleep(1500); }],
+  ['가게에 도착: 사장님이 손님 폰의 코드를 넣고 "자리 안내 완료" → 모의화폐 보상 지급', async () => {
+    for (const p of PHONES) {
+      await openOwner(p.store); await sleep(400);
+      await tap('owner', '#code', null, p.code); await sleep(300);
+      await tap('owner', 'button', '자리 안내 완료');
+      await until(() => p.paid != null, 15000, '지급 확인'); await sleep(700);
+    }
+    await openOwner(STORE1); }],
+  ['가게 단말: 손님 한 팀이 나가서 사장님이 − 버튼을 눌러요 (1초 안에 상황판 반영, LED 1번)', async () => {
+    ESP.press(-1); await until(() => !ESP.q.length, 12000, '단말 반영'); await sleep(1500); }],
+  ['와이파이가 끊긴 동안 누른 3번은 단말에 쌓였다가, 다시 연결되면 빠짐없이·중복 없이 반영돼요 (PRD T9)', async () => {
+    ESP.setWifi(false); for (const d of [1, 1, -1]) { await sleep(700); ESP.press(d); }
+    await sleep(2500); ESP.setWifi(true); await until(() => !ESP.q.length, 30000, '밀린 누름 반영'); await sleep(1200); }],
+];
+async function resetAll() {
+  await admin('POST', '/api/admin/reset');
+  PHONES.forEach(p => p.reset());
+  await openOwner(STORE1);
+}
+async function play() {
+  if (running) { stop = true; return; }
+  running = true; stop = false; $('play').textContent = '■ 멈춤'; $('again').disabled = true;
+  try {
+    caption('준비', '시연 상태를 처음으로 되돌리는 중…'); await resetAll();
+    for (let i = 0; i < STEPS.length; i++) { caption(`${i + 1}/${STEPS.length + 1}`, STEPS[i][0]); await STEPS[i][1](); }
+    const s = await admin('GET', '/api/board/state?area=ddp'), k = s.kpi || {};
+    const firsts = new Set(PHONES.map(p => p.offer?.stores?.[0]?.store_id)).size;
+    caption(`${STEPS.length + 1}/${STEPS.length + 1}`, `끝 · 배정 ${s.wave.alloc.reduce((a, x) => a + x.planned, 0)}팀/${new Set(s.wave.alloc.map(x => x.store_id)).size}곳 · 1순위 ${firsts}명 모두 다름 · 지급 ${k.visits}건 ${won(k.reward_paid)} · 보상 1원당 증분 매출 ${k.sales_per_won?.toFixed(2)}원 · 되찾은 팀 ${k.recovered_teams?.toFixed(1)}팀 (둘 다 모델 추정)`);
+  } catch (e) { caption('멈춤', e.message === '멈춤' ? '멈췄어요. ▶를 누르면 처음부터 다시 해요.' : '멈춤: ' + e.message); }
+  running = stop = false; $('play').textContent = '▶ S2 자동 시연'; $('again').disabled = false;
+}
+$('play').onclick = play;
+$('again').onclick = async () => { $('again').disabled = true; try { await resetAll(); caption('준비', '처음 상태로 되돌렸어요. 직접 눌러 보거나 ▶ S2 자동 시연을 누르세요.'); } catch (e) { caption('오류', e.message); } $('again').disabled = false; };
+$('power').onclick = power;
+$('wide').onclick = () => { const w = $('main').classList.toggle('wide'); $('wide').textContent = w ? '상황판 작게' : '상황판 크게'; };
+
+// ---------- 부팅 ----------
+(async () => {
+  const t0 = performance.now(), sec = () => ((performance.now() - t0) / 1000).toFixed(1) + '초';
+  const dog = setTimeout(() => { if ($('boot')) $('bootsub').innerHTML = '<span class="bad">90초가 지나도 켜지지 않았어요. 네트워크를 확인하고 새로고침해 주세요.</span>'; }, 90000);
+  addEventListener('unhandledrejection', e => { if ($('boot')) $('bootsub').innerHTML = `<span class="bad">부팅 실패: ${esc(e.reason?.message || e.reason)}</span> · 새로고침하면 다시 시도해요`; });
+  try {
+    stage(0);
+    const bundles = Promise.all(['libs.json', 'app.json', 'population.json'].map(f => realFetch(f).then(r => { if (!r.ok) throw new Error(f + ' ' + r.status); return r.text(); })));
+    await loadScript(CDN + 'pyodide.js');
+    py = await loadPyodide({indexURL: CDN});
+    stage(1, sec());
+    await py.loadPackage(['numpy', 'sqlite3', 'pydantic', 'anyio', 'sniffio', 'idna', 'typing_extensions', 'annotated_types', 'ssl'], {messageCallback: m => { $('bootsub').textContent = m; }});
+    stage(2, sec());
+    const [libs, app, pop] = await bundles;
+    const n = writeBundle(libs) + writeBundle(app); POP = pop;
+    stage(3, `파일 ${n}개 · ${sec()}`);
+    py.runPython("import sys; sys.path[:0] = ['/al/vpi', '/al/lib', '/al/app']; import bridge");
+    await startHub();
+    stage(4, sec());
+    await seed();
+    FRAMES.kiosk.src = `board.html?area=ddp&k=${ADMIN}`;
+    await openOwner(STORE1);
+    ESP.boot(); setInterval(() => ESP.tick(), 20);
+    stage(5, sec());
+    clearTimeout(dog); $('boot').remove();
+    $('play').disabled = $('again').disabled = $('power').disabled = false;
+    caption('준비', `허브가 켜졌어요(${sec()}). ▶ S2 자동 시연을 누르거나, 콘솔·손님 폰·단말 버튼을 직접 눌러 보세요.`);
+    setInterval(drawPi, 1500); drawPi();
+  } catch (e) {
+    $('bootsub').innerHTML = `<span class="bad">부팅 실패: ${esc(e.message || e)}</span> · 새로고침하면 다시 시도해요`;
+    caption('오류', '가상 허브를 켜지 못했어요: ' + (e.message || e));
+  }
+  setInterval(() => { $('kst').textContent = 'KST ' + hhmmss(); }, 1000);
+})();
+}
+</script>
+</body>
+</html>
