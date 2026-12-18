@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ko" data-path="/map?area=ddp">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AFTERLIGHT 추천 지역 지도</title>
+<meta name="robots" content="noindex">
+<style>body{margin:0;min-height:100vh;display:grid;place-content:center;gap:12px;padding:24px;background:#0b1020;color:#eef2ff;font:17px/1.5 system-ui,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;text-align:center}
+b{color:#ffb547}a{color:#7aa2ff}small{color:#9aa6c8}</style>
+</head>
+<body>
+<!-- 고정 링크 → 지금 켜져 있는 허브(라즈베리파이 터널) 주소로 보낸다. 터널 주소는 켤 때마다 바뀌어 ../live.json에만 적는다 -->
+<div id="m"><b>AFTERLIGHT</b><br>현장 허브로 연결하는 중…</div>
+<script>
+(async () => {
+  const PATH = document.documentElement.dataset.path || '/c?o=ddp';
+  const m = document.getElementById('m');
+  try {
+    const j = await (await fetch('../live.json?t=' + Date.now(), {cache: 'no-store'})).json();
+    const hub = (j.hub || '').replace(/\/+$/, '');
+    if (!/^https:\/\//.test(hub)) throw new Error('none');
+    const extra = location.search.slice(1);
+    location.replace(hub + PATH + (extra ? (PATH.includes('?') ? '&' : '?') + extra : ''));
+  } catch (e) {
+    m.innerHTML = '<b>AFTERLIGHT</b><br>지금은 현장 허브가 꺼져 있어요.<br><small>잠시 뒤 다시 열어 주세요. 장비 없이 보는 가상 시연: <a href="../">여기</a></small>';
+  }
+})();
+</script>
+</body>
+</html>
