@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<script src="vnet.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1020">
+<title>AFTERLIGHT · 추천 지역</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<style>
+  .top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:10px 16px;border-bottom:1px solid var(--line);font-size:16px;color:var(--mute)}
+  .top b{color:var(--ink)}
+  .top select{background:#0f1528;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px;font:inherit}
+  .grid{display:grid;grid-template-columns:1fr 400px;height:calc(100vh - 54px)}
+  #map{height:100%;background:#0e1427}
+  .side{overflow:auto;padding:12px 18px;border-left:1px solid var(--line)}
+  .basis{font-size:15px;color:var(--mute);margin:4px 0 8px}
+  .rec{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer}
+  .rec .n{flex:none;width:34px;height:34px;border-radius:50%;background:var(--amber);color:var(--amber-ink);font-weight:900;display:grid;place-items:center}
+  .rec .name{font-size:18px}
+  .rk{background:#ffb547;color:#1a1206;border:2px solid #fff;border-radius:50%;width:26px;height:26px;line-height:22px;text-align:center;font-weight:900;font-size:13px;box-sizing:border-box}
+  .legend{position:absolute;left:12px;bottom:12px;z-index:500;background:rgba(11,16,32,.88);padding:8px 12px;border-radius:12px;font-size:14px;line-height:1.7}
+  .legend span{display:inline-block;width:11px;height:11px;border-radius:50%;margin:0 5px 0 10px;vertical-align:middle}
+  @media (max-width: 820px){
+    .grid{grid-template-columns:1fr;height:auto}
+    #map{height:58vh}
+    .side{border-left:0;border-top:1px solid var(--line)}
+    .legend{font-size:12px}
+  }
+</style>
+</head>
+<body>
+<div class="banner" id="net">서버 연결이 끊겼어요. 다시 연결하는 중…</div>
+<div class="top"><div class="brand"><i></i>AFTERLIGHT 추천 지역</div>
+  <label>지역 <select id="area"></select></label><label>출발 <select id="origin"></select></label>
+  <span id="wave"></span><span id="clock" style="margin-left:auto"></span></div>
+<div class="grid">
+  <div style="position:relative"><div id="map"></div>
+    <div class="legend">빈 테이블<span style="background:#4ade80"></span>30% 이상<span style="background:#ffb547"></span>30% 미만<span style="background:#f87171"></span>없음<br>
+      <span style="background:#7aa2ff;margin-left:0"></span>회차 배정<span style="background:#5b6690"></span>추정<span style="background:#fff;border:2px solid #22d3ee"></span>단말 위치(GPS)<span class="rk" style="width:14px;height:14px;line-height:10px;font-size:9px">1</span>추천 순위</div>
+  </div>
+  <div class="side">
+    <div class="name">지금 보낼 만한 가게</div>
+    <div class="basis" id="basis"></div>
+    <div id="list" class="muted">불러오는 중…</div>
+    <p class="meta">점선 원: 출발 지점에서 걸어서 약 <span id="farm">500</span>m. 출처: 일반음식점 인허가(서울 열린데이터광장) · 지도 © OpenStreetMap contributors</p>
+  </div>
+</div>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="streets.js"></script>
+<script>
+const P = new URLSearchParams(location.search);
+const AREA = P.get('area') || 'ddp';
+let ORIGIN = P.get('origin') || '';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const won = n => Math.round(n).toLocaleString('ko-KR') + '원';
+let map, dots = {}, names = {}, origins = {}, ring = null, recLayer, gpsLayer, tileErr = 0, base = null;
+
+async function api(path) {
+  const r = await fetch(path);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.message || r.status), {status: r.status});
+  return j;
+}
+
+async function init() {
+  const s = await api(`/api/board/stores?area=${encodeURIComponent(AREA)}`);
+  const c = s.origins[0].lonlat;
+  map = L.map('map', {preferCanvas: true}).setView([c[1], c[0]], 15);
+  base = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap contributors'});
+  base.on('tileerror', () => { if (++tileErr > 6 && base) { map.removeLayer(base); base = null; } });  // 오프라인: 바탕 지도 없이
+  base.addTo(map);
+  for (const st of s.stores) {
+    names[st.id] = st.name;
+    dots[st.id] = L.circleMarker([st.lat, st.lon], {radius: 2.5, weight: 0, fillOpacity: .7, fillColor: '#3b4670'})
+      .bindTooltip(esc(st.name)).addTo(map);
+  }
+  for (const o of s.origins) {
+    origins[o.id] = [o.lonlat[1], o.lonlat[0]];
+    L.circleMarker(origins[o.id], {radius: 10, color: '#fff', weight: 3, fillColor: '#ffb547', fillOpacity: 1})
+      .bindTooltip(esc(o.name), {permanent: true, direction: 'top'}).addTo(map);
+  }
+  $('origin').innerHTML = s.origins.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('');
+  if (ORIGIN && origins[ORIGIN]) { $('origin').value = ORIGIN; map.setView(origins[ORIGIN], 15); } else ORIGIN = s.origins[0].id;
+  $('origin').onchange = () => { ORIGIN = $('origin').value; P.set('origin', ORIGIN); history.replaceState(null, '', '?' + P); map.panTo(origins[ORIGIN]); refresh(); };
+  try {
+    const h = await api('/api/health');
+    $('area').innerHTML = Object.keys(h.areas).map(a => `<option value="${esc(a)}" ${a === AREA ? 'selected' : ''}>${esc(a)}</option>`).join('');
+  } catch (e) { $('area').innerHTML = `<option>${esc(AREA)}</option>`; }
+  $('area').onchange = () => { location.search = '?area=' + encodeURIComponent($('area').value); };
+  recLayer = L.layerGroup().addTo(map);
+  gpsLayer = L.layerGroup().addTo(map);
+  refresh(); listen(); setInterval(refresh, 10000);
+  setInterval(() => $('clock').textContent = new Date().toLocaleTimeString('en-GB', {timeZone: 'Asia/Seoul', hour12: false}), 1000);
+}
+
+function color(v) {
+  if (v.planned) return '#7aa2ff';
+  if (!v.fresh) return '#5b6690';
+  const r = v.size ? v.free / v.size : 0;
+  return v.free <= 0 ? '#f87171' : r < 0.3 ? '#ffb547' : '#4ade80';
+}
+
+function draw(m) {
+  for (const d of Object.values(dots)) d.setStyle({radius: 2.5, fillColor: '#3b4670', fillOpacity: .7});
+  for (const [id, v] of Object.entries(m.stores)) {
+    const d = dots[id]; if (!d) continue;
+    d.setStyle({fillColor: color(v), fillOpacity: 1, radius: v.planned ? 6 + 2 * Math.sqrt(v.planned) : (v.fresh ? 5 : 3.5)});
+    d.setTooltipContent(`${esc(names[id])}<br>빈 테이블 ${v.free}/${v.size}${v.planned ? ` · 배정 남음 ${v.remaining}/${v.planned}` : ''}`);
+  }
+  if (ring) map.removeLayer(ring);
+  const o = origins[m.origin];
+  ring = L.circle(o, {radius: m.radius_m, color: '#ffb547', weight: 2, dashArray: '6 6', fillOpacity: .04}).addTo(map);
+  $('farm').textContent = Math.round(m.far_m);
+
+  recLayer.clearLayers();
+  m.recommend.forEach((r, i) => {
+    L.marker([r.lat, r.lon], {icon: L.divIcon({className: '', html: `<div class="rk">${i + 1}</div>`, iconSize: [26, 26], iconAnchor: [13, 13]}),
+      title: r.name, zIndexOffset: 1000 - i}).bindTooltip(`${i + 1}. ${esc(r.name)}`).addTo(recLayer);
+  });
+  gpsLayer.clearLayers();
+  for (const g of m.gps) {
+    if (g.acc_m) L.circle([g.lat, g.lon], {radius: g.acc_m, color: '#22d3ee', weight: 1, fillOpacity: .08, interactive: false}).addTo(gpsLayer);
+    L.circleMarker([g.lat, g.lon], {radius: 6, color: '#22d3ee', weight: 3, fillColor: '#fff', fillOpacity: 1})
+      .bindTooltip(`${esc(names[g.store_id] || '')} 단말 위치${g.acc_m ? ' ±' + Math.round(g.acc_m) + 'm' : ''}`).addTo(gpsLayer);
+  }
+
+  $('wave').innerHTML = m.wave ? `<b>${m.wave.id}회차</b> · 퇴장 ${m.wave.people.toLocaleString()}명 · ${m.wave.reward_on ? '보상 켬' : '보상 끔'}` : '열린 회차 없음';
+  $('basis').textContent = m.basis === 'alloc'
+    ? '이번 회차 배정이 많이 남은 가게부터(시민 화면 1순위와 같은 규칙)'
+    : '참여·빈자리 있는 가게 중 크고 가까운 순(보상 없는 추천과 같은 규칙)';
+  $('list').innerHTML = m.recommend.length ? m.recommend.map((r, i) => `<div class="rec" data-i="${i}">
+      <div class="n">${i + 1}</div><div><div class="name">${esc(r.name)}</div>
+      <div class="meta">빈 테이블 ${r.free} · 걸어서 ${r.walk_min}분(${r.dist.toLocaleString()}m)${r.remaining != null ? ` · 배정 남음 ${r.remaining}팀` : ''}${r.reward ? ` · 보상 ${won(r.reward)}` : ''}</div></div></div>`).join('')
+    : '지금은 보낼 만한 가게가 없어요(참여 가게가 없거나 모두 찼음)';
+  $('list').querySelectorAll('.rec').forEach(el => el.onclick = () => { const r = m.recommend[+el.dataset.i]; map.setView([r.lat, r.lon], 17); });
+}
+
+async function refresh() {
+  try { draw(await api(`/api/map/state?area=${encodeURIComponent(AREA)}&origin=${encodeURIComponent(ORIGIN)}`)); $('net').style.display = 'none'; }
+  catch (e) { $('net').style.display = 'block'; }
+}
+// 이벤트는 신호로만 쓴다: 200ms 안의 것을 묶어 한 번 갱신(board.html과 같은 방식)
+let pending = null, busy = false, again = false;
+function onEvent() {
+  if (pending) return;
+  pending = setTimeout(async () => {
+    pending = null;
+    if (busy) { again = true; return; }
+    busy = true;
+    try { await refresh(); } finally { busy = false; }
+    if (again) { again = false; onEvent(); }
+  }, 200);
+}
+function listen() {
+  const es = new EventSource('/api/stream');
+  es.onmessage = onEvent;
+  es.onopen = () => refresh();
+}
+init().catch(e => { document.body.insertAdjacentHTML('beforeend', `<div class="banner" style="display:block">${esc(e.message)}</div>`); });
+</script>
+</body>
+</html>

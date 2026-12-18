@@ -1,0 +1,41 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<script src="vnet.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>AFTERLIGHT 단말 설정</title>
+<!-- 가상 시연: ESP8266 펌웨어가 설정용 Wi-Fi(192.168.4.1)에서 보여 주는 화면과 같은 모양(firmware/esp8266_store_node handleRoot·handleSave).
+     요청은 허브가 아니라 가상 단말로 간다(시연 페이지가 이 휴대폰의 망을 '단말 설정 Wi-Fi'로 둔다). -->
+<style>body{font-family:sans-serif;max-width:420px;margin:24px auto;padding:0 16px;color:#222;background:#fff}
+h1{font-size:20px}label{display:block;margin:14px 0 4px;font-size:14px}
+input,select{width:100%;padding:10px;font-size:16px;box-sizing:border-box;border:1px solid #bbb;border-radius:8px}
+button{width:100%;margin-top:20px;padding:12px;font-size:16px;border:0;border-radius:8px;background:#222;color:#fff}
+.s{font-size:13px;color:#666}.box{padding:12px;border-radius:8px;background:#f2f2f2;margin-top:16px}
+.bar{font-size:12px;color:#888;border-bottom:1px solid #eee;padding-bottom:6px;margin-bottom:8px}</style></head><body>
+<div class="bar">192.168.4.1 · 단말 설정 Wi-Fi</div>
+<div id="app"><p class="s">단말에 연결하는 중…</p></div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+async function root() {
+  let j;
+  try { j = await (await fetch('/portal/root')).json(); }
+  catch (e) { $('app').innerHTML = '<div class="box">단말 설정 Wi-Fi에 연결돼 있지 않아요. 단말 화면의 QR을 다시 찍어 주세요.</div>'; return; }
+  $('app').innerHTML = `<h1>AFTERLIGHT 가게 단말</h1><p class='s'>1단계: 가게 Wi-Fi 연결 (2.4GHz만 됩니다)</p>
+    <p class='s'>단말 번호: <b>${esc(j.device_id)}</b></p>${j.msg ? `<div class='box'>${esc(j.msg)}</div>` : ''}
+    <label>Wi-Fi 이름</label><select id="ss" onchange="$('sm').value=this.value">
+      ${j.nets.map(n => `<option value="${esc(n.ssid)}" ${n.ssid === j.ssid ? 'selected' : ''}>${esc(n.ssid)} (${n.rssi}dBm)</option>`).join('')}
+      <option value="">직접 입력</option></select>
+    <input id="sm" placeholder="목록에 없으면 직접 입력" value="${esc(j.ssid || (j.nets[0] || {}).ssid || '')}">
+    <label>Wi-Fi 비밀번호</label><input id="pw" type="password" autocomplete="off">
+    <label>허브 공개 주소 (https://...)</label><input id="pub" value="${esc(j.pub)}" placeholder="https://afterlight.example.com">
+    <label>허브 같은 망 주소 (선택, 예: http://192.168.0.10:8000)</label><input id="lan" value="${esc(j.lan)}">
+    <button id="save" onclick="save()">저장하고 연결</button><p class='s'><a href="#" onclick="root();return false">Wi-Fi 목록 다시 찾기</a></p>`;
+}
+async function save() {
+  const body = new URLSearchParams({ssid: $('ss').value, ssid2: $('sm').value, pass: $('pw').value, pub: $('pub').value, lan: $('lan').value});
+  const j = await (await fetch('/portal/save', {method: 'POST', body: body.toString()})).json();
+  if (!j.ok) return root();
+  $('app').innerHTML = `<h1>연결 중...</h1><div class='box' id='m'>가게 Wi-Fi에 연결하고 있습니다.</div>`;
+  setInterval(() => fetch('/portal/status').then(r => r.json()).then(j => { $('m').innerText = j.msg; })
+    .catch(() => { $('m').innerText = '연결되면 이 Wi-Fi가 꺼집니다. 휴대폰을 원래 인터넷으로 돌리고 단말 화면의 새 QR을 찍으세요.'; }), 2000);
+}
+root();
+</script></body></html>

@@ -15,3 +15,7 @@ L.tileLayer = function () {
   });
   return g;
 };
+// 핀: Leaflet 기본 핀은 PNG 파일이라 이 페이지(이미지는 data:·blob:만)에서 안 보인다. 같은 모양의 SVG 핀으로 바꾼다.
+L.Marker.prototype.options.icon = L.icon({
+  iconUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="25" height="41" viewBox="0 0 25 41"><path d="M12.5 0C5.6 0 0 5.6 0 12.5 0 21.9 12.5 41 12.5 41S25 21.9 25 12.5C25 5.6 19.4 0 12.5 0z" fill="#ffb547" stroke="#1a1206" stroke-width="1.2"/><circle cx="12.5" cy="12.5" r="4.6" fill="#1a1206"/></svg>'),
+  iconSize: [25, 41], iconAnchor: [12.5, 41], tooltipAnchor: [12, -28]});
