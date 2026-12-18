@@ -12,6 +12,7 @@
 | `afterlight/` | 허브 프로그램: 배분 엔진, API·원장·SSE, 수집기, 웹 화면 3개(시민·사장님·상황판) |
 | `firmware/esp32_terminal/` | ESP32 가게 단말(+/− 버튼, LED) |
 | `deploy/` | 라즈베리파이 설치 스크립트, systemd 서비스, 키오스크, 터널 설정 |
+| `demo/` | 장비 없이 링크 하나로 돌리는 가상 시연: 허브 코드를 브라우저 안 파이썬으로 그대로 실행, 단말·폰 통신만 소프트웨어로([demo/README.md](demo/README.md)) |
 | `tools/` | 받은 데이터 한 번에 넣기(load_data), 가게 목록 만들기, 시연 가게 등록, 부하 테스트(T6), sim2 대조(T1) |
 | `tests/` | 자동 테스트 T1~T5, T7 |
 | `data/` | 가게 목록(stores.json, areas.json), 인허가 원본(raw/), 수집 원본(rec/) |
@@ -70,6 +71,10 @@ python tools/load_data.py --restore  #    되돌리기(마지막 보관본)
 4. 고정 주소를 쓰려면 `deploy/cloudflared-config.example.yml`대로 이름 있는 터널을 만들어 `/etc/cloudflared/config.yml`에 두고 `AFTERLIGHT_PUBLIC_URL`을 적는다. 없으면 임시 터널 주소가 자동으로 쓰인다(`deploy/tunnel-url.sh`로 확인).
 
 전원을 꽂으면 서버·수집기·터널이 뜨고, 모니터에 상황판이 전체 화면으로 열린다.
+
+## 가상 시연 (장비 없이)
+
+시연 링크: https://claude.ai/artifact/TzsYJmrqNSfRMsJGFGS64x — `python demo/build.py --check`로 다시 만들고 대조한다. 자세한 것은 [demo/README.md](demo/README.md).
 
 ## S2 시연 준비
 

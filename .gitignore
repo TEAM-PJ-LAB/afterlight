@@ -22,3 +22,6 @@ verify_logs/
 # 개인 도구 설정·캐시
 .aura/
 .vscode/
+
+# 가상 시연 빌드 결과(demo/build.py가 만든다)
+demo/dist/
