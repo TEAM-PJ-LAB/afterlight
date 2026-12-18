@@ -254,6 +254,10 @@ def main():
             with open(f'{pyo}/{n}', 'rb') as f:
                 write(f'{DIST}/pyo/{n}.txt', base64.b64encode(f.read()).decode())
         write(f'{DIST}/pyo/NOTICE.txt', NOTICE)
+        # 상황판 QR(공개 주소/c?o=…)을 폰으로 찍으면 정적 호스팅에는 /c가 없으니 시연 첫 화면으로 돌린다
+        write(f'{DIST}/c/index.html', '<!DOCTYPE html>\n<meta charset="utf-8">\n<title>AFTERLIGHT 가상 시연</title>\n'
+              '<meta http-equiv="refresh" content="0; url=../">\n<a href="../">AFTERLIGHT 가상 시연 열기</a>\n')
+        write(f'{DIST}/.nojekyll', '')     # GitHub Pages: Jekyll 처리 없이 파일 그대로
         size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(DIST) for f in fs)
         n = sum(len(fs) for _, _, fs in os.walk(DIST))
         print(f'demo/dist: 파일 {n}개, {size / 1e6:.1f}MB')

@@ -2,7 +2,8 @@
 
 라즈베리파이 허브의 실제 코드(`afterlight/` 패키지와 FastAPI 앱)를 브라우저 안 파이썬(Pyodide 0.27.7, 파이썬 3.12)으로 그대로 돌리고, 허브·가게 단말(ESP32)·손님 폰·사장님 폰 사이의 통신만 소프트웨어로 바꾼 시연 페이지다.
 
-- 시연 링크: https://claude.ai/artifact/TzsYJmrqNSfRMsJGFGS64x (공유는 claude.ai에서 켠다)
+- 공개 시연 링크(로그인 없이 누구나): https://team-pj-lab.github.io/afterlight/ (`gh-pages` 브랜치)
+- claude.ai 아티팩트: https://claude.ai/artifact/TzsYJmrqNSfRMsJGFGS64x (비공개, 공유는 claude.ai에서 켠다)
 - 화면의 **▶ S2 자동 시연**을 누르면 아래 7단계가 약 26초 동안 실제 화면 버튼을 눌러 가며 진행된다.
 
 | 단계 | 내용 | PRD |
@@ -34,11 +35,11 @@
 ## 만들기
 
 ```bash
-python demo/build.py            # demo/dist/ (파일 29개, 약 30MB)
+python demo/build.py            # demo/dist/ (파일 31개, 약 30MB)
 python demo/build.py --check    # + 같은 S2를 이 파이썬과 Pyodide(Node)에서 돌려 결과 대조 (fastapi·numpy, node 필요)
 ```
 
-`dist/`를 정적 호스팅(아티팩트, GitHub Pages 등)에 그대로 올리면 된다. 받은 파일(Pyodide 배포판, fastapi·starlette·segno 휠)은 임시 폴더에서 쓰고 지운다.
+`dist/`를 정적 호스팅(아티팩트, GitHub Pages 등)에 그대로 올리면 된다. GitHub Pages는 `dist/` 내용을 `gh-pages` 브랜치 맨 위에 두면 된다(`.nojekyll` 포함). 상황판 QR은 `*.github.io`에서 열면 그 주소(`…/c?o=ddp` → `c/index.html`이 시연 첫 화면으로 돌림), 그 밖에서는 아티팩트 링크를 담는다. 받은 파일(Pyodide 배포판, fastapi·starlette·segno 휠)은 임시 폴더에서 쓰고 지운다.
 Pyodide 스크립트는 jsDelivr CDN에서 받고, Pyodide가 `fetch`로 받는 wasm·표준 라이브러리·패키지는 `dist/pyo/`(base64 텍스트)에서 준다. 아티팩트 페이지는 외부 주소로 `fetch`를 못 하기 때문이다(스크립트만 됨). 패키지는 배포판 잠금 파일의 sha256과 대조한 것만 쓴다.
 
 브라우저 검증(아티팩트와 같은 보안 규칙):
