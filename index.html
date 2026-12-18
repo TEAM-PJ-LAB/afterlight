@@ -998,7 +998,7 @@ $('wide').onclick = () => { const w = $('main').classList.toggle('wide'); $('wid
     stage(4, sec());
     await seed();
     FRAMES.kiosk.src = `board.html?area=ddp&k=${ADMIN}`;
-    FRAMES.kmap.src = 'map.html?area=ddp&origin=ddp';
+    FRAMES.kmap.src = 'areamap.html?area=ddp&origin=ddp';     // 허브 /map 화면(이름만 바꿔 복사)
     await openOwner(STORE1);
     ESP.boot(); setInterval(() => ESP.tick(), 20);
     csvRefresh(); receiverLoop(); setInterval(receiverLoop, 4000);
