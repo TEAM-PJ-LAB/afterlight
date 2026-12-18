@@ -11,6 +11,7 @@
 | --- | --- |
 | `afterlight/` | 허브 프로그램: 배분 엔진, API·원장·SSE, 수집기, 웹 화면 3개(시민·사장님·상황판) |
 | `firmware/esp32_terminal/` | ESP32 가게 단말(+/− 버튼, LED) |
+| `firmware/esp8266_store_node/` | ESP8266 가게 단말(키패드, OLED QR 연결, CSV 보고) |
 | `deploy/` | 라즈베리파이 설치 스크립트, systemd 서비스, 키오스크, 터널 설정 |
 | `tools/` | 받은 데이터 한 번에 넣기(load_data), 가게 목록 만들기, 시연 가게 등록, 부하 테스트(T6), sim2 대조(T1) |
 | `tests/` | 자동 테스트 T1~T5, T7 |
@@ -103,6 +104,23 @@ CPU 1/8은 파이썬 반복 계산이 맥보다 13배 느린 정도로 맞췄다
 ## ESP32 단말
 
 `firmware/esp32_terminal/config.example.h`를 `config.h`로 복사해 Wi-Fi, 기기 id, 기기 토큰, 공개 주소를 채우고 Arduino IDE(보드: ESP32 Dev Module)로 올린다. 버튼은 18번(+)·19번(−) 핀과 GND 사이, LED는 2번 핀. 콘솔 "단말 연결"에서 같은 기기 id와 토큰을 넣으면 그 토큰으로 묶인다(토큰을 비우면: 이미 연결한 단말은 토큰을 그대로 두고 가게만 바꾸고, 처음이면 새 토큰을 만들어 한 번 보여 준다).
+
+## ESP8266 단말 (QR 연결)
+
+펌웨어를 고치지 않고 휴대폰 QR로 가게에 묶는 단말. 통신 규약은 [docs/DEVICE_SETUP_API.md](docs/DEVICE_SETUP_API.md)(허브가 이 문서에 맞춤), 허브가 내놓는 값은 [docs/HUB_OUTPUTS.md](docs/HUB_OUTPUTS.md).
+
+1. 펌웨어 올리기: [firmware/esp8266_store_node/README.md](firmware/esp8266_store_node/README.md) (Arduino IDE, Generic ESP8266 Module)
+2. 가게를 먼저 등록한다(콘솔 "찾기 / 등록 가게" → 등록). 나오는 사장님 링크 `/o/<가게 코드>`의 뒤 글자가 **가게 코드**다
+3. 단말을 켜면 설정용 Wi-Fi `AFTERLIGHT-XXXX` → 휴대폰으로 가게 Wi-Fi·허브 주소를 넣는다
+4. 단말이 허브에 인사(`POST /api/device/hello`)하고 설정 주소 `https://<공개 주소>/S/<코드>`를 OLED QR로 띄운다
+5. 휴대폰으로 QR → `/setup` 화면에서 가게 코드 → 위치(현재 위치 가져오기 또는 지도에서 핀) → 전체·사용 중 테이블 → 완료. "단말이 설정을 받았어요"가 뜨면 끝
+6. 그 뒤 단말은 값이 바뀔 때마다 `POST /api/device/report`(CSV 한 줄)로 보내고, 허브는 `data/device_reports.csv`에 쌓는다(git에 없음)
+
+- 위치(GPS)는 https에서만 받는다. 터널 없이 같은 망 http로 열면 지도에서 핀으로 찍는다
+- **대기 단말 콘솔**: 상황판 운영자 콘솔(`/board?area=ddp&k=<관리 토큰>`) 맨 아래 "대기 단말". OLED가 없는 단말(가게 B)은 여기 뜬 QR을 휴대폰으로 찍어 5단계를 한다
+- 내보내기(운영자 토큰): `GET /api/export/device_reports.csv`, `GET /api/export/stores.csv`. 다른 기기에서 받기 예시 `python tools/receiver_example.py pull https://<허브 주소> --admin <관리 토큰>`
+- 추천 지역 지도: `/map?area=ddp&origin=ddp` (토큰 없음. 지금 시민 화면이 추천할 가게·빈자리·배정·단말 위치)
+- 기존 ESP32 단말(`POST /api/device/tables`)은 그대로 쓴다
 
 ## 데이터 출처
 

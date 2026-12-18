@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import math
 import re
@@ -48,6 +50,21 @@ def _r(x: float) -> int:
     """PRD의 '반올림'(0.5는 올림). 파이썬 round()는 0.5를 짝수 쪽으로 보내(round(2.5)=2) 쓰지 않는다.
     가게 좌석 추정의 np.round는 sim2.py와 같아야 하므로(T1) 그대로 둔다."""
     return int(math.floor(x + 0.5 + 1e-9))      # 50 × 0.29 = 14.4999…98 같은 부동소수 오차를 0.5로 본다
+
+
+def _num(v) -> float | None:
+    """JSON 숫자(또는 숫자 문자열)를 float로. 없으면 None, 숫자가 아니면 422."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    try:
+        if isinstance(v, bool):
+            raise ValueError
+        f = float(v)
+    except (TypeError, ValueError):
+        raise HubError(422, 'bad_number', f'숫자가 아님: {v}') from None
+    if not math.isfinite(f):
+        raise HubError(422, 'bad_number', f'숫자가 아님: {v}')
+    return f
 
 
 def _kst(ts: float) -> datetime:
@@ -536,6 +553,231 @@ class Hub:
         self.con.execute('UPDATE devices SET seen_at=? WHERE id=?', (self.now(), device_id))
         return {'store': r['display_name'] or a.name_of(r['id']), 'total': r['total_tables'],
                 'used': r['used_tables'], 'incoming': incoming, 'wave_on': bool(w and w['reward_on'])}
+
+    # ---------- ESP8266 단말 QR 연결 (docs/DEVICE_SETUP_API.md v1.0) ----------
+    SETUP_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'     # 0·O·1·I 제외(단말이 QR 영숫자 모드로 담는다)
+    PENDING_TTL_S = 86400                                # 연결 대기 24시간
+    TOKEN_TTL_S = 600                                    # 평문 단말 토큰은 설정 끝난 뒤 10분만 보관
+    REPORT_FIELDS = ('device_id', 'store_id', 'seq', 'event', 'used', 'total', 'free', 'turnaway',
+                     'lat', 'lon', 'rssi', 'uptime_s', 'fw')
+
+    def reports_path(self) -> str:
+        # 콘솔 파라미터 파일과 같은 곳(파이에서는 data/). 테스트·시험 회차는 임시 폴더라 실제 파일을 건드리지 않는다
+        return os.path.join(os.path.dirname(os.path.abspath(self.cfg.params_path)), 'device_reports.csv')
+
+    def _expire_pending(self):
+        """트랜잭션 밖에서 부른다. 10분 지난 평문 토큰을 지우고, 받아 가지 못한 설정·24시간 지난 대기를 만료로."""
+        now = self.now()
+        with self.tx():
+            self.con.execute('UPDATE pending_devices SET token_plain=NULL WHERE token_plain IS NOT NULL AND ready_at<?',
+                             (now - self.TOKEN_TTL_S,))
+            # 휴대폰 설정은 끝났는데 단말이 10분 안에 받아 가지 못함 → 단말은 404를 받고 다시 인사해 새 QR을 띄운다
+            self.con.execute("UPDATE pending_devices SET status='expired' WHERE status='ready' AND token_plain IS NULL")
+            self.con.execute("UPDATE pending_devices SET status='expired' WHERE status='waiting_store' AND created_at<?",
+                             (now - self.PENDING_TTL_S,))
+
+    def _new_setup_code(self) -> str:
+        for _ in range(50):
+            c = ''.join(secrets.choice(self.SETUP_CHARS) for _ in range(6))
+            if not self.con.execute('SELECT 1 FROM pending_devices WHERE code=?', (c,)).fetchone():
+                return c
+        raise HubError(503, 'no_code', '연결 코드를 만들지 못함')
+
+    def device_hello(self, device_id: str, claim: str, fw: str = '', display: bool = False) -> dict:
+        """같은 단말·같은 claim이면 같은 코드. claim이 바뀌면(공장 초기화) 이 단말의 대기를 닫고 새 코드."""
+        if not re.fullmatch(r'[a-z0-9-]{3,40}', device_id or ''):
+            raise HubError(422, 'bad_device_id', '단말 id는 소문자·숫자·- 3~40자')
+        if not re.fullmatch(r'[A-Za-z0-9]{10,64}', claim or ''):
+            raise HubError(422, 'bad_claim', '연결 비밀값은 영문·숫자 10~64자')
+        fw, ch = str(fw or '')[:40], _h(claim)
+        with self.lock:
+            self._expire_pending()
+            now = self.now()
+            r = self.con.execute("SELECT * FROM pending_devices WHERE device_id=? AND claim_hash=? AND "
+                                 "(status IN ('waiting_store','ready') OR (status='delivered' AND token_plain IS NOT NULL)) "
+                                 'ORDER BY created_at DESC LIMIT 1', (device_id, ch)).fetchone()
+            if r:
+                self.con.execute('UPDATE pending_devices SET seen_at=?, fw=?, display=? WHERE code=?',
+                                 (now, fw, int(bool(display)), r['code']))
+                return {'code': r['code'], 'status': r['status']}
+            with self.tx():
+                self.con.execute("UPDATE pending_devices SET token_plain=NULL, status=CASE WHEN status IN "
+                                 "('waiting_store','ready') THEN 'expired' ELSE status END WHERE device_id=?", (device_id,))
+                code = self._new_setup_code()
+                self.con.execute('INSERT INTO pending_devices(device_id, claim_hash, code, fw, display, status, '
+                                 'created_at, seen_at) VALUES(?,?,?,?,?,?,?,?)',
+                                 (device_id, ch, code, fw, int(bool(display)), 'waiting_store', now, now))
+                self.emit('device', None, {'status': 'waiting_store'})     # 공개 스트림이라 코드는 넣지 않는다
+            return {'code': code, 'status': 'waiting_store'}
+
+    def _pending(self, code: str):
+        self._expire_pending()
+        r = self.con.execute('SELECT * FROM pending_devices WHERE code=?', (str(code or '').strip().upper(),)).fetchone()
+        if not r:
+            raise HubError(404, 'unknown_setup_code', '연결 코드를 찾을 수 없음. 단말 화면의 QR을 다시 찍어 주세요')
+        return r
+
+    def _setup_open(self, code: str):
+        r = self._pending(code)
+        if r['status'] == 'expired':
+            raise HubError(410, 'setup_expired', '연결 코드가 만료됨. 단말을 껐다 켜면 새 QR이 나와요')
+        if r['status'] == 'delivered':
+            raise HubError(409, 'setup_done', '이미 설정이 끝난 단말')
+        return r
+
+    def setup_info(self, code: str) -> dict:
+        with self.lock:
+            r = self._pending(code)
+        return {'device_id': r['device_id'], 'fw': r['fw'], 'display': bool(r['display']), 'status': r['status']}
+
+    def setup_status(self, code: str) -> dict:
+        with self.lock:
+            return {'status': self._pending(code)['status']}
+
+    def _store_pos(self, a: Area, sid: str):
+        i = a.index.get(sid)
+        return (float(a.lat[i]), float(a.lon[i])) if i is not None else (None, None)
+
+    def setup_store(self, code: str, store_code: str) -> dict:
+        with self.lock:
+            self._setup_open(code)
+            s = self.store_by_token(str(store_code or '').strip())
+            a = self.areas[s['area']]
+            lat, lon = self._store_pos(a, s['id'])
+            return {'store_id': s['id'], 'name': s['display_name'] or a.name_of(s['id']), 'area': s['area'],
+                    'area_name': a.name, 'lat': lat, 'lon': lon, 'total': s['total_tables'], 'used': s['used_tables']}
+
+    def setup_complete(self, code: str, store_code: str, lat, lon, accuracy_m, total: int | None,
+                       used: int | None) -> dict:
+        if total is None or not 1 <= total <= 500:
+            raise HubError(422, 'bad_total', '전체 테이블 수는 1~500')
+        used = 0 if used is None else used
+        if not 0 <= used <= total:
+            raise HubError(422, 'used_over_total', '사용 중은 0 이상, 전체 이하')
+        lat, lon, acc = _num(lat), _num(lon), _num(accuracy_m)
+        if (lat is None) != (lon is None) or (lat is not None and not (33 <= lat <= 39 and 124 <= lon <= 132)):
+            raise HubError(422, 'bad_location', '위치가 대한민국 범위(위도 33~39, 경도 124~132) 밖')
+        if acc is not None and acc < 0:
+            acc = None
+        with self.lock:
+            p = self._setup_open(code)
+            s = self.store_by_token(str(store_code or '').strip())
+            a = self.areas[s['area']]
+            if lat is None:                                   # 위치를 못 받음: 가게 목록 좌표
+                lat, lon = self._store_pos(a, s['id'])
+                acc = None
+            self.set_tables(s['id'], used=used, total=total)
+            tok = secrets.token_urlsafe(16)
+            self.bind_device(p['device_id'], s['id'], tok)    # 늘 새 토큰 → last_seq=-1(단말도 seq를 0부터)
+            now = self.now()
+            with self.tx():
+                self.con.execute('UPDATE devices SET lat=?, lon=?, loc_accuracy_m=?, loc_at=? WHERE id=?',
+                                 (lat, lon, acc, now, p['device_id']))
+                self.con.execute("UPDATE pending_devices SET status='ready', token_plain=?, ready_at=?, store_id=? "
+                                 'WHERE code=?', (tok, now, s['id'], p['code']))
+                self.emit('device', s['area'], {'status': 'ready'})
+            return {'ok': True, 'store_id': s['id'], 'name': s['display_name'] or a.name_of(s['id'])}
+
+    def _device_config(self, device_id: str) -> dict:
+        d = self.con.execute('SELECT * FROM devices WHERE id=?', (device_id,)).fetchone()
+        s = self.con.execute('SELECT * FROM stores WHERE id=?', (d['store_id'],)).fetchone()
+        a = self.areas[s['area']]
+        lat, lon = (d['lat'], d['lon']) if d['lat'] is not None else self._store_pos(a, s['id'])
+        return {'store_id': s['id'], 'store_name': s['display_name'] or a.name_of(s['id']), 'lat': lat, 'lon': lon,
+                'total': s['total_tables'], 'used': s['used_tables']}
+
+    def device_config(self, device_id: str, claim: str = '', token: str = '') -> dict | None:
+        """토큰이 있으면 연결 뒤 설정(토큰 없이). 없으면 claim으로: None = 아직 휴대폰에서 설정 중(202)."""
+        with self.lock:
+            if token:
+                self._device(device_id, token)
+                self.con.execute('UPDATE devices SET seen_at=? WHERE id=?', (self.now(), device_id))
+                return self._device_config(device_id)
+            self._expire_pending()
+            p = self.con.execute("SELECT * FROM pending_devices WHERE device_id=? AND claim_hash=? AND status!='expired' "
+                                 'ORDER BY created_at DESC LIMIT 1', (device_id, _h(claim or ''))).fetchone()
+            if not claim or not p or (p['status'] != 'waiting_store' and not p['token_plain']):
+                raise HubError(404, 'unknown_device', '모르는 단말이거나 연결이 만료됨')
+            self.con.execute('UPDATE pending_devices SET seen_at=? WHERE code=?', (self.now(), p['code']))
+            if p['status'] == 'waiting_store':
+                return None
+            if p['status'] == 'ready':
+                with self.tx():
+                    self.con.execute("UPDATE pending_devices SET status='delivered' WHERE code=?", (p['code'],))
+                    area = self.con.execute('SELECT area FROM stores WHERE id=?', (p['store_id'],)).fetchone()
+                    self.emit('device', area['area'] if area else None, {'status': 'delivered'})
+            return self._device_config(device_id) | {'device_token': p['token_plain']}
+
+    def device_report(self, token: str, body: str) -> dict:
+        """CSV 한 줄(13칸) = 보낼 때의 값 전체. seq ≤ 마지막 seq면 반영하지 않는다(duplicate)."""
+        rows = list(csv.reader(body.strip().splitlines() or ['']))
+        if len(rows) != 1 or len(rows[0]) != len(self.REPORT_FIELDS):
+            raise HubError(422, 'bad_csv', f'CSV 한 줄 {len(self.REPORT_FIELDS)}칸이어야 함')
+        r = dict(zip(self.REPORT_FIELDS, (x.strip() for x in rows[0])))
+        try:
+            seq, used, total, turn = (int(r[k]) for k in ('seq', 'used', 'total', 'turnaway'))
+            for k in ('free', 'rssi', 'uptime_s'):
+                int(r[k])
+            if not all(math.isfinite(float(r[k])) for k in ('lat', 'lon')):
+                raise ValueError
+        except ValueError:
+            raise HubError(422, 'bad_csv_number', '숫자 칸이 숫자가 아님') from None
+        with self.lock:
+            dev = self._device(r['device_id'], token)          # 토큰의 단말과 device_id가 다르면 401
+            dup = seq <= dev['last_seq']
+            now = self.now()
+            if not dup:                                        # seen_at은 아래 device_state가 적는다
+                with self.tx():
+                    self._apply_tables(dev['store_id'], used, None, total or None)   # total 0 = 단말에 아직 없음
+                    self.con.execute('UPDATE devices SET last_seq=?, seen_at=?, turnaway=? WHERE id=?',
+                                     (seq, now, turn, dev['id']))
+                    self._emit_tables(dev['store_id'])
+                path = self.reports_path()                     # 잠금 안에서 써서 동시 요청 줄이 섞이지 않게
+                new = not os.path.exists(path) or os.path.getsize(path) == 0
+                with open(path, 'a', newline='', encoding='utf-8') as f:
+                    w = csv.writer(f)
+                    if new:
+                        w.writerow(['received_at', *self.REPORT_FIELDS, 'store_id_hub'])
+                    w.writerow([_kst(now).isoformat(timespec='seconds'), *(r[k] for k in self.REPORT_FIELDS),
+                                dev['store_id']])
+            st = self.device_state(dev['id'], token)
+        return {'store': st['store'], 'total': st['total'], 'used': st['used'],
+                'free': (st['total'] or 0) - (st['used'] or 0), 'incoming': st['incoming'], 'wave_on': st['wave_on'],
+                'duplicate': dup}
+
+    def pending_devices(self) -> list:
+        with self.lock:
+            self._expire_pending()
+            return [{'device_id': r['device_id'], 'code': r['code'], 'fw': r['fw'], 'display': bool(r['display']),
+                     'status': r['status'], 'created_at': r['created_at'], 'seen_at': r['seen_at']}
+                    for r in self.con.execute("SELECT * FROM pending_devices WHERE status IN ('waiting_store','ready') "
+                                              'ORDER BY created_at DESC LIMIT 50')]
+
+    def export_reports_csv(self) -> str:
+        p = self.reports_path()
+        if not os.path.exists(p):
+            return ','.join(['received_at', *self.REPORT_FIELDS, 'store_id_hub']) + '\r\n'
+        with self.lock, open(p, encoding='utf-8', newline='') as f:
+            return f.read()
+
+    def export_stores_csv(self) -> str:
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(['store_id', 'name', 'area', 'lat', 'lon', 'total', 'used', 'free', 'updated_at', 'device_id',
+                    'device_seen_at', 'turnaway_total'])
+        iso = lambda ts: _kst(ts).isoformat(timespec='seconds') if ts else ''
+        with self.lock:
+            devs = {d['store_id']: d for d in self.con.execute('SELECT * FROM devices ORDER BY seen_at')}  # 마지막 본 단말
+            for s in self.con.execute('SELECT * FROM stores WHERE total_tables IS NOT NULL ORDER BY area, id'):
+                a, d = self.areas.get(s['area']), devs.get(s['id'])
+                lat, lon = (d['lat'], d['lon']) if d and d['lat'] is not None else (
+                    self._store_pos(a, s['id']) if a else (None, None))
+                w.writerow([s['id'], (s['display_name'] or a.name_of(s['id'])) if a else s['id'], s['area'],
+                            '' if lat is None else lat, '' if lon is None else lon, s['total_tables'],
+                            s['used_tables'] or 0, s['total_tables'] - (s['used_tables'] or 0), iso(s['used_at']),
+                            d['id'] if d else '', iso(d['seen_at']) if d else '',
+                            '' if not d or d['turnaway'] is None else d['turnaway']])
+        return out.getvalue()
 
     # ---------- 수요 ----------
     def population(self, place: str):
@@ -1063,10 +1305,46 @@ class Hub:
                 'stores': [{'id': a.ids[i], 'name': a.names[i], 'lat': float(a.lat[i]), 'lon': float(a.lon[i]),
                             'dist': round(float(a.dist[o][i]))} for i in range(len(a.ids))]}
 
-    def board_state(self, area_key: str) -> dict:
+    def map_view(self, area_key: str, origin: str | None = None, top: int = 10) -> dict:
+        """추천 지역 지도(/map, 토큰 없음). 지금 시민 화면이 추천할 가게를 offers()와 같은 규칙으로 줄 세운다:
+        보상 켠 회차는 남은 배정(remaining) 큰 순, 아니면 효용 순. 상황판에 이미 공개된 값과 단말이 보낸 위치만
+        쓴다(단말 id·토큰·연결 코드는 넣지 않는다). docs/HUB_OUTPUTS.md 8절"""
         a = self.area(area_key)
-        size, free, part, fresh = self.capacity(a)
-        w = self.current_wave(area_key)
+        if origin not in a.origins:
+            origin = next(iter(a.origins))
+        with self.lock:
+            size, free, part, fresh = self.capacity(a)
+            enroute = self._enroute(a.key)
+            w = self.current_wave(a.key)
+            left = lambda sid: max(0, int(free[a.index[sid]]) - enroute.get(sid, 0))
+            if w and w['reward_on']:
+                basis = 'alloc'
+                rows = [r for r in self.con.execute('SELECT * FROM alloc WHERE wave_id=? AND origin=? AND remaining>0',
+                                                    (w['id'], self._alloc_origin(w['id'], origin)))
+                        if self._room(a, part, free, enroute, r['store_id'])]
+                rows.sort(key=lambda r: (-r['remaining'], r['cost'], r['dist']))
+                rec = [self._store_card(a, r['store_id'], origin, r['cost'], left(r['store_id']))
+                       | {'remaining': r['remaining']} for r in rows[:top]]
+            else:
+                basis = 'utility'
+                cand = np.array([i for i in np.flatnonzero(part & (free > 0))
+                                 if self._room(a, part, free, enroute, a.ids[i])], dtype=int)
+                rec = []
+                if len(cand):
+                    u = E.utility(size[cand].astype(float), a.dist[origin][cand], self.p)
+                    rec = [self._store_card(a, a.ids[i], origin, 0, left(a.ids[i])) for i in cand[np.argsort(-u)[:top]]]
+            gps = [{'store_id': r['store_id'], 'lat': r['lat'], 'lon': r['lon'], 'acc_m': r['loc_accuracy_m']}
+                   for r in self.con.execute('SELECT d.store_id, d.lat, d.lon, d.loc_accuracy_m FROM devices d '
+                                             'JOIN stores s ON s.id=d.store_id WHERE s.area=? AND d.lat IS NOT NULL',
+                                             (a.key,))]
+            return {'area': a.key, 'name': a.name, 'origin': origin, 'basis': basis, 'far_m': self.cfg.far_m,
+                    'radius_m': self.cfg.far_m / self.cfg.walk,      # 도보 500m ≈ 직선 반경(상황판 원과 같음)
+                    'wave': {'id': w['id'], 'reward_on': bool(w['reward_on']), 'people': w['people']} if w else None,
+                    'recommend': rec, 'stores': self._live(a, size, free, part, fresh, w), 'gps': gps,
+                    'now': self.now()}
+
+    def _live(self, a: Area, size, free, part, fresh, w) -> dict:
+        """상황판·지도 가게 점 상태: 참여·입력 있는 가게와 이번 회차 배정 가게."""
         alloc = {}
         if w:
             for r in self.con.execute('SELECT store_id, SUM(planned) AS planned, SUM(remaining) AS remaining '
@@ -1084,6 +1362,13 @@ class Hub:
             live.setdefault(sid, {'size': int(size[i]), 'free': int(free[i]), 'part': True, 'fresh': bool(fresh[i]),
                                   'virtual': bool(virt[i])})
             live[sid] |= {'planned': pl, 'remaining': rem}
+        return live
+
+    def board_state(self, area_key: str) -> dict:
+        a = self.area(area_key)
+        size, free, part, fresh = self.capacity(a)
+        w = self.current_wave(area_key)
+        live = self._live(a, size, free, part, fresh, w)
         moves = []
         if w:
             for r in self.con.execute("SELECT chosen_store, status, origin FROM offers WHERE wave_id=? AND "

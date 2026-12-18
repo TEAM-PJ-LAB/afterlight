@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1020">
+<title>AFTERLIGHT · 가게 단말 설정</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<style>
+  .steps{display:flex;gap:6px;margin:14px 0 6px}
+  .steps span{flex:1;height:6px;border-radius:3px;background:var(--line)}
+  .steps span.on{background:var(--amber)}
+  .stepname{color:var(--mute);font-size:15px}
+  .sec{display:none} .sec.on{display:block}
+  .btn{padding:18px;font-size:19px}
+  .field{display:block;margin-top:16px;font-size:16px;color:var(--mute)}
+  input.text{width:100%;font-size:20px;padding:14px;border-radius:12px;border:1px solid var(--line);background:#0f1528;color:var(--ink)}
+  .num{display:grid;grid-template-columns:72px 1fr 72px;gap:8px;margin-top:6px}
+  .num button{font-size:32px;font-weight:900;background:#1f2947;color:var(--ink);padding:10px 0}
+  .num input{width:100%;font-size:34px;text-align:center;border-radius:12px;border:1px solid var(--line);background:#0f1528;color:var(--ink);font-variant-numeric:tabular-nums}
+  #map{height:320px;border-radius:12px;margin-top:12px;background:#0e1427}
+  .pos{font-size:15px;margin-top:8px}
+  .big-ok{font-size:64px;text-align:center;color:var(--green);line-height:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><i></i>AFTERLIGHT 가게 단말 설정</div>
+  <div class="steps" id="steps"><span></span><span></span><span></span><span></span><span></span></div>
+  <div class="stepname" id="stepname">1/5 연결 코드 확인</div>
+  <div class="meta" id="dev"></div>
+
+  <!-- 1. 연결 코드 확인 -->
+  <div class="sec on" id="s1">
+    <h1 id="t1">연결 코드를 확인하는 중…</h1>
+    <p class="sub" id="m1"></p>
+  </div>
+
+  <!-- 2. 가게 확인 -->
+  <div class="sec" id="s2">
+    <h1>가게 코드를 넣어 주세요</h1>
+    <p class="sub">사장님 화면 주소 <b>…/o/</b> 뒤의 글자예요. 주소를 통째로 붙여 넣어도 돼요.</p>
+    <input class="text" id="sc" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="가게 코드">
+    <button class="btn" onclick="checkStore()">가게 확인</button>
+    <div class="card" id="sinfo" style="display:none"></div>
+    <button class="btn" id="next2" style="display:none" onclick="go(3)">맞아요, 다음</button>
+    <div class="msg" id="m2"></div>
+  </div>
+
+  <!-- 3. 위치 -->
+  <div class="sec" id="s3">
+    <h1>가게 위치를 맞춰 주세요</h1>
+    <button class="btn" id="gpsbtn" onclick="gps()">현재 위치 가져오기</button>
+    <div class="meta" id="gpsnote">가게 안에서 누르세요. 핀은 끌거나 지도를 눌러 옮길 수 있어요.</div>
+    <div id="map"></div>
+    <div class="pos" id="pos"></div>
+    <button class="btn" onclick="toTables()">이 위치로 다음</button>
+    <button class="btn ghost" onclick="go(2)">이전</button>
+    <div class="msg" id="m3"></div>
+  </div>
+
+  <!-- 4. 테이블 -->
+  <div class="sec" id="s4">
+    <h1>테이블 수를 넣어 주세요</h1>
+    <label class="field" for="tot">전체 테이블</label>
+    <div class="num"><button onclick="bump('tot',-1)" aria-label="전체 테이블 하나 빼기">−</button>
+      <input id="tot" inputmode="numeric" pattern="[0-9]*"><button onclick="bump('tot',1)" aria-label="전체 테이블 하나 더하기">+</button></div>
+    <label class="field" for="use">지금 사용 중</label>
+    <div class="num"><button onclick="bump('use',-1)" aria-label="사용 중 하나 빼기">−</button>
+      <input id="use" inputmode="numeric" pattern="[0-9]*"><button onclick="bump('use',1)" aria-label="사용 중 하나 더하기">+</button></div>
+    <button class="btn" id="finbtn" onclick="finish()">설정 완료</button>
+    <button class="btn ghost" onclick="go(3)">이전</button>
+    <div class="msg" id="m4"></div>
+  </div>
+
+  <!-- 5. 완료 -->
+  <div class="sec" id="s5">
+    <div class="big-ok" id="okmark" style="display:none">✓</div>
+    <h1 id="t5">단말에 보내는 중…</h1>
+    <p class="sub" id="m5">단말 화면이 바뀔 때까지 이 화면을 열어 두세요(보통 몇 초).</p>
+    <button class="btn ghost" id="redo" onclick="go(2)">다시 설정하기</button>
+  </div>
+</div>
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const CODE = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase();
+const NAMES = ['연결 코드 확인', '가게 확인', '가게 위치', '테이블 수', '완료'];
+let store = null, pos = null, map = null, pin = null, ring = null, timer = null;
+
+async function api(path, body) {
+  let r;
+  try { r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {}); }
+  catch (e) { throw Object.assign(new Error('허브에 연결하지 못했어요. 인터넷 연결을 확인해 주세요'), {net: true}); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.message || '오류 ' + r.status), {status: r.status});
+  return j;
+}
+function msg(id, t, ok) { $(id).textContent = t; $(id).className = 'msg ' + (ok ? 'ok' : 'bad'); }
+function go(n) {
+  clearTimeout(timer);
+  document.querySelectorAll('.sec').forEach((s, i) => s.classList.toggle('on', i === n - 1));
+  document.querySelectorAll('#steps span').forEach((s, i) => s.classList.toggle('on', i < n));
+  $('stepname').textContent = `${n}/5 ${NAMES[n - 1]}`;
+  window.scrollTo(0, 0);
+  if (n === 3) initMap();
+  if (n === 4) { $('tot').value = $('tot').value || (store.total || 10); $('use').value = $('use').value || (store.used || 0); }
+}
+function fail(t) { go(1); $('t1').textContent = '설정을 이어 갈 수 없어요'; $('m1').textContent = t; }
+
+async function start() {
+  if (!/^[A-Z0-9]{4,12}$/.test(CODE)) return fail('연결 코드가 없어요. 단말 화면의 QR을 다시 찍어 주세요.');
+  try {
+    const s = await api(`/api/setup/${CODE}`);
+    $('dev').textContent = `연결 코드 ${CODE} · 단말 ${s.device_id}`;
+    if (s.status === 'expired') return fail('연결 코드가 만료됐어요. 단말 전원을 껐다 켜면 새 QR이 나와요.');
+    if (s.status === 'delivered') { go(5); return done(); }
+    if (s.status === 'ready') { go(5); return poll(); }   // 휴대폰 설정은 끝났고 단말이 받기를 기다리는 중
+    go(2);
+  } catch (e) { fail(e.message); }
+}
+
+// ---------- 2. 가게 ----------
+async function checkStore() {
+  const v = $('sc').value.trim().split('/o/').pop().split(/[?#\s/]/)[0];   // 사장님 화면 주소를 통째로 넣어도 된다
+  if (!v) return msg('m2', '가게 코드를 넣어 주세요', false);
+  try {
+    store = Object.assign(await api(`/api/setup/${CODE}/store`, {store_code: v}), {code: v});
+    $('sinfo').innerHTML = `<div class="name">${esc(store.name)}</div><div class="meta">${esc(store.area_name || store.area)}`
+      + (store.total ? ` · 지금 ${store.used ?? 0}/${store.total} 테이블` : '') + '</div>';
+    $('sinfo').style.display = $('next2').style.display = 'block';
+    $('tot').value = $('use').value = ''; pos = null;
+    msg('m2', '이 가게가 맞는지 확인해 주세요', true);
+  } catch (e) {
+    $('sinfo').style.display = $('next2').style.display = 'none';
+    msg('m2', e.status === 401 ? '가게 코드가 맞지 않아요. 사장님 화면 주소의 /o/ 뒤 글자를 확인해 주세요' : e.message, false);
+  }
+}
+
+// ---------- 3. 위치: https에서만 휴대폰 GPS. 안 되면 지도에서 직접 ----------
+function initMap() {
+  const c = pos ? [pos.lat, pos.lon] : store.lat != null ? [store.lat, store.lon] : [37.5667, 127.0094];
+  if (!pos) pos = {lat: c[0], lon: c[1], acc: null, src: 'list'};
+  if (!map) {
+    map = L.map('map').setView(c, 18);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap contributors'}).addTo(map);
+    pin = L.marker(c, {draggable: true, keyboard: true, title: '가게 위치'}).addTo(map);
+    pin.on('dragend', () => { const p = pin.getLatLng(); setPos(p.lat, p.lng, null, 'pin'); });
+    map.on('click', e => setPos(e.latlng.lat, e.latlng.lng, null, 'pin'));
+  } else {
+    map.setView(c, 18); setTimeout(() => map.invalidateSize(), 50);
+  }
+  setPos(pos.lat, pos.lon, pos.acc, pos.src);
+  if (!window.isSecureContext || !navigator.geolocation)
+    $('gpsnote').textContent = 'https 주소가 아니라서 휴대폰 위치를 쓸 수 없어요. 지도에서 핀을 끌거나 눌러 가게 위치에 놓아 주세요.';
+}
+function setPos(lat, lon, acc, src) {
+  pos = {lat, lon, acc, src};
+  pin.setLatLng([lat, lon]);
+  if (ring) { map.removeLayer(ring); ring = null; }
+  if (acc) ring = L.circle([lat, lon], {radius: acc, color: '#ffb547', weight: 1, fillOpacity: .12}).addTo(map);
+  const where = src === 'gps' ? `휴대폰 위치 ±${Math.round(acc)}m` : src === 'pin' ? '지도에서 직접 찍은 위치' : '가게 목록 좌표(대략). 현재 위치를 가져오거나 핀을 옮겨 주세요';
+  $('pos').innerHTML = `${esc(where)}<br><span class="muted">${lat.toFixed(6)}, ${lon.toFixed(6)}</span>`;
+  msg('m3', '', true);
+}
+function gps() {
+  if (!window.isSecureContext || !navigator.geolocation)
+    return void ($('gpsnote').textContent = 'https 주소가 아니라서 휴대폰 위치를 쓸 수 없어요. 지도에서 핀을 끌거나 눌러 가게 위치에 놓아 주세요.');
+  $('gpsbtn').disabled = true; $('gpsnote').textContent = '위치를 찾는 중… (창가나 입구에서 더 정확해요)';
+  navigator.geolocation.getCurrentPosition(p => {
+    $('gpsbtn').disabled = false;
+    setPos(p.coords.latitude, p.coords.longitude, p.coords.accuracy, 'gps');
+    map.setView([p.coords.latitude, p.coords.longitude], 18);
+    $('gpsnote').textContent = p.coords.accuracy > 50 ? '정확도가 낮아요. 핀을 끌어 가게 입구에 맞춰 주세요.' : '핀이 가게와 다르면 끌어서 고쳐 주세요.';
+  }, e => {
+    $('gpsbtn').disabled = false;
+    $('gpsnote').textContent = (e.code === 1 ? '위치 권한이 거부됐어요. ' : '위치를 가져오지 못했어요. ') + '지도에서 핀을 끌거나 눌러 가게 위치에 놓아 주세요.';
+  }, {enableHighAccuracy: true, timeout: 15000, maximumAge: 0});
+}
+function toTables() {
+  if (!(pos.lat >= 33 && pos.lat <= 39 && pos.lon >= 124 && pos.lon <= 132)) return msg('m3', '대한민국 밖 위치예요. 핀을 가게로 옮겨 주세요', false);
+  go(4);
+}
+
+// ---------- 4. 테이블 ----------
+const toInt = v => /^\s*\d+\s*$/.test(v) ? parseInt(v, 10) : NaN;
+function bump(id, d) { const v = toInt($(id).value); $(id).value = Math.max(0, Math.min(500, (isNaN(v) ? 0 : v) + d)); }
+async function finish() {
+  const t = toInt($('tot').value), u = toInt($('use').value);
+  if (!(t >= 1 && t <= 500)) return msg('m4', '전체 테이블은 1~500개로 넣어 주세요', false);
+  if (!(u >= 0 && u <= t)) return msg('m4', '사용 중은 0 이상, 전체 이하로 넣어 주세요', false);
+  $('finbtn').disabled = true;
+  try {
+    await api(`/api/setup/${CODE}/complete`, {store_code: store.code, lat: pos.lat, lon: pos.lon, accuracy_m: pos.acc, total: t, used: u});
+    go(5); poll();
+  } catch (e) { msg('m4', e.message, false); }
+  finally { $('finbtn').disabled = false; }
+}
+
+// ---------- 5. 단말이 받아 갔는지 2초마다 ----------
+function poll() {
+  $('okmark').style.display = 'none'; $('redo').style.display = 'block';
+  $('t5').textContent = '단말에 보내는 중…'; $('m5').textContent = '단말 화면이 바뀔 때까지 이 화면을 열어 두세요(보통 몇 초).';
+  const tick = async () => {
+    try {
+      const s = await api(`/api/setup/${CODE}/status`);
+      if (s.status === 'delivered') return done();
+      if (s.status === 'expired') { $('t5').textContent = '단말이 설정을 받지 못했어요'; $('m5').textContent = '10분이 지났어요. 단말 전원을 껐다 켜 새 QR로 다시 해 주세요.'; $('redo').style.display = 'none'; return; }
+    } catch (e) { if (e.status === 404) return fail(e.message); }      // 끊김이면 계속 확인
+    timer = setTimeout(tick, 2000);
+  };
+  tick();
+}
+function done() {
+  $('okmark').style.display = 'block'; $('redo').style.display = 'none';
+  $('t5').textContent = '단말이 설정을 받았어요';
+  $('m5').textContent = (store ? store.name + ' · ' : '') + '이제 단말의 # 는 손님 들어옴, * 는 손님 나감이에요.';
+}
+start();
+</script>
+</body>
+</html>
