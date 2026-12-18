@@ -4,7 +4,7 @@
     python demo/build.py --check          # 만들고, 같은 S2 시나리오를 이 파이썬과 Pyodide(Node)에서 돌려 결과를 대조
     python demo/build.py --refresh-data   # demo/data/의 녹화 인구·도로선을 data/afterlight.db·data/osm에서 다시 뽑기
 
-허브 코드(afterlight/)는 고치지 않고 그대로 묶는다. 화면 3개는 통신 부품(vnet.js) 한 줄과 경로만 바꿔 복사한다.
+허브 코드(afterlight/)는 고치지 않고 그대로 묶는다. 화면 5개는 통신 부품(vnet.js) 한 줄과 경로만 바꿔 복사한다.
 받은 파일(Pyodide 배포판, fastapi·starlette·segno 휠)은 임시 폴더에서 쓰고 끝나면 지운다.
 """
 from __future__ import annotations
@@ -134,20 +134,20 @@ def lib_bundle(tmp) -> dict:
 
 
 def pages():
-    """라즈베리파이 화면 3개를 시연용으로 복사: vnet.js를 맨 앞에 끼우고 경로만 바꾼다. 화면 코드는 그대로."""
+    """라즈베리파이 화면 5개(상황판·손님·사장님·단말 설정·추천 지도)를 시연용으로 복사: vnet.js를 맨 앞에 끼우고 경로만 바꾼다. 화면 코드는 그대로."""
     web = f'{ROOT}/afterlight/web'
-    for name in ('board.html', 'citizen.html', 'owner.html'):
+    for name in ('board.html', 'citizen.html', 'owner.html', 'setup.html', 'map.html'):
         h = read(f'{web}/{name}')
         h = h.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<script src="vnet.js"></script>', 1)
         h = h.replace('/static/vendor/', 'vendor/').replace('/static/style.css', 'style.css')
-        if name == 'board.html':        # 바탕 지도 타일(외부 이미지) 대신 같은 OSM 도보망 선
+        if name in ('board.html', 'setup.html', 'map.html'):   # 바탕 지도 타일(외부 이미지) 대신 같은 OSM 도보망 선, 핀은 SVG
             h = h.replace('<script src="vendor/leaflet/leaflet.js"></script>',
                           '<script src="vendor/leaflet/leaflet.js"></script>\n<script src="streets.js"></script>', 1)
         if name == 'owner.html':        # 사장님 화면 주소 /o/<토큰> → owner.html?t=<토큰>
             h = h.replace("const TOKEN = location.pathname.split('/').pop();",
                           "const TOKEN = new URLSearchParams(location.search).get('t') || location.pathname.split('/').pop();", 1)
             assert "get('t')" in h, 'owner.html의 TOKEN 줄이 바뀌었다: build.py를 맞출 것'
-        assert 'vnet.js' in h and '/static/' not in h and (name != 'board.html' or 'streets.js' in h), name
+        assert 'vnet.js' in h and '/static/' not in h and ('tileLayer' not in h or 'streets.js' in h), name
         write(f'{DIST}/{name}', h)
     shutil.copy(f'{web}/style.css', DIST)
     os.makedirs(f'{DIST}/vendor/leaflet', exist_ok=True)
@@ -156,19 +156,23 @@ def pages():
     shutil.copy(f'{web}/vendor/leaflet/LICENSE', f'{DIST}/vendor/leaflet/LICENSE.txt')
 
 
-def pyodide_files(tmp) -> str:
+def pyodide_files(tmp, src='', keep='') -> str:
     """Pyodide 배포판에서 필요한 파일만 꺼낸다(sha256을 잠금 파일과 대조). 꺼낸 폴더를 돌려준다."""
-    out = os.path.join(tmp, 'pyodide')
-    os.makedirs(out)
+    out = src or os.path.join(tmp, 'pyodide')
+    if not src:
+        os.makedirs(out)
     pre = ('pyodide.', 'pyodide-lock.json', 'python_stdlib.zip', 'numpy-', 'sqlite3-', 'pydantic-', 'pydantic_core-',
            'typing_extensions-', 'annotated_types-', 'anyio-', 'sniffio-', 'idna-', 'ssl-', 'openssl-')
-    print(f'Pyodide {PYODIDE} 배포판 받는 중(약 390MB, 필요한 파일만 꺼냄)…', flush=True)
-    with urllib.request.urlopen(PYODIDE_URL) as r, tarfile.open(fileobj=r, mode='r|bz2') as t:
-        for m in t:
-            name = m.name.split('/', 1)[-1]
-            if m.isfile() and '/' not in name and name.startswith(pre) and not name.endswith(('.metadata', '.tar', '.map', '.d.ts')):
-                with open(os.path.join(out, name), 'wb') as f:
-                    f.write(t.extractfile(m).read())
+    if not src:
+        print(f'Pyodide {PYODIDE} 배포판 받는 중(약 390MB, 필요한 파일만 꺼냄)…', flush=True)
+        with urllib.request.urlopen(PYODIDE_URL) as r, tarfile.open(fileobj=r, mode='r|bz2') as t:
+            for m in t:
+                name = m.name.split('/', 1)[-1]
+                if m.isfile() and '/' not in name and name.startswith(pre) and not name.endswith(('.metadata', '.tar', '.map', '.d.ts')):
+                    with open(os.path.join(out, name), 'wb') as f:
+                        f.write(t.extractfile(m).read())
+        if keep:
+            shutil.copytree(out, keep, dirs_exist_ok=True)
     lock = json.loads(read(f'{out}/pyodide-lock.json'))
     assert lock['info']['version'] == PYODIDE, lock['info']['version']
     P, need = lock['packages'], set()
@@ -214,7 +218,7 @@ def check(tmp, pyo_dir):
     def norm(x):        # JSON 숫자 표기(1.0/1)와 단말 반영 시각은 비교에서 뺀다
         if isinstance(x, dict):
             return {k: norm(v) for k, v in x.items() if k != 'applied_at'}
-        if isinstance(x, list):
+        if isinstance(x, (list, tuple)):      # 네이티브는 튜플, Pyodide 결과는 JSON 배열
             return [norm(v) for v in x]
         return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x
     same = norm(a) == norm(b)
@@ -225,6 +229,9 @@ def check(tmp, pyo_dir):
           f"지급 {len(a['paid'])}건 {k['reward_paid']:,.0f}원 · 예측 이탈 {w['loss_none']:.2f}→{w['loss_with']:.2f}팀 · "
           f"보상 1원당 {k['sales_per_won']:.2f}원(모델 추정)")
     if not same:
+        for key in sorted(set(a) | set(b)):
+            if norm(a.get(key)) != norm(b.get(key)):
+                print(f'  다른 곳 {key}:\n    네이티브 {json.dumps(a.get(key), ensure_ascii=False)[-500:]}\n    Pyodide  {json.dumps(b.get(key), ensure_ascii=False)[-500:]}')
         sys.exit('네이티브와 Pyodide 결과가 다르다')
 
 
@@ -232,6 +239,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--check', action='store_true', help='네이티브·Pyodide 결과 대조(fastapi·numpy와 node 필요)')
     ap.add_argument('--refresh-data', action='store_true', help='demo/data를 data/afterlight.db·data/osm에서 다시 뽑기')
+    ap.add_argument('--pyo-from', default='', help='이미 꺼낸 Pyodide 폴더(배포판을 다시 받지 않음, 잠금 파일 sha256은 다시 대조)')
+    ap.add_argument('--pyo-keep', default='', help='꺼낸 Pyodide 파일을 이 폴더에 남긴다(다음 --pyo-from용)')
     a = ap.parse_args()
     if a.refresh_data:
         refresh_data()
@@ -243,11 +252,14 @@ def main():
         write(f'{DIST}/libs.json', dump({'files': lib_bundle(tmp)}))
         shutil.copy(f'{DEMO}/data/population.json', DIST)
         shutil.copy(f'{DEMO}/data/streets.json', DIST)
-        for f in ('index.html', 'vnet.js', 'streets.js'):
+        for f in ('index.html', 'vnet.js', 'streets.js', 'portal.html', 'live.json'):
             shutil.copy(f'{DEMO}/web/{f}', DIST)
+        for f in ('map', 'go'):        # 고정 링크 → 현장 허브(라즈베리파이 터널). 주소는 live.json
+            os.makedirs(f'{DIST}/{f}')
+            shutil.copy(f'{DEMO}/web/live/{f}.html', f'{DIST}/{f}/index.html')
         assert f'/pyodide/v{PYODIDE}/' in read(f'{DEMO}/web/index.html'), 'index.html의 Pyodide 판이 build.py와 다르다'
         pages()
-        pyo, names = pyodide_files(tmp)
+        pyo, names = pyodide_files(tmp, a.pyo_from, a.pyo_keep)
         os.makedirs(f'{DIST}/pyo')
         shutil.copy(f'{pyo}/pyodide-lock.json', f'{DIST}/pyo/')
         for n in names:       # 아티팩트 페이지는 외부 fetch가 막혀 있어 Pyodide가 받는 파일을 자기 파일(base64 텍스트)로 둔다

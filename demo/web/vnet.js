@@ -1,5 +1,5 @@
 // AFTERLIGHT 가상 네트워크(화면 쪽). 이 화면의 fetch·EventSource·<img src="/api/…">를 부모 창의 가상 네트워크로 보낸다.
-// 화면 코드(라즈베리파이에서 쓰는 board·citizen·owner.html)는 그대로 두고, 통신만 바꿔 끼운다.
+// 화면 코드(라즈베리파이에서 쓰는 board·citizen·owner·setup·map.html)는 그대로 두고, 통신과 휴대폰 위치(GPS)만 바꿔 끼운다.
 (() => {
   const DEV = window.name || 'unknown';
   const realFetch = window.fetch.bind(window);
@@ -16,7 +16,31 @@
       else w.res(new Response([101, 204, 205, 304].includes(m.status) ? null : m.body, {status: m.status, headers: m.headers}));
     } else if (m.t === 'sse') streams.get(m.id)?._on(m);
     else if (m.t === 'do') act(m);
+    else if (m.t === 'gps') { const w = gw.get(m.id); gw.delete(m.id); if (w) m.err ? w[1]({code: m.err, message: '위치를 가져오지 못함'}) : w[0](m.pos); }
+    else if (m.t === 'ls') Object.assign(mem, m.data);
   });
+  // 가상 GPS: 휴대폰 위치는 부모(시연 페이지)가 정한다. 실제 브라우저처럼 https(보안 문맥)에서만 준다
+  const gw = new Map();
+  {
+    const geo = {
+      getCurrentPosition(ok, no = () => {}) {
+        if (!window.isSecureContext) return void setTimeout(() => no({code: 1, message: 'https 아님'}), 0);
+        const id = ++n; gw.set(id, [p => ok({coords: {...p, altitude: null, altitudeAccuracy: null, heading: null, speed: null}, timestamp: Date.now()}), no]);
+        post({t: 'gps', id});
+      },
+      watchPosition(ok, no) { this.getCurrentPosition(ok, no); return 1; },
+      clearWatch() {},
+    };
+    try { Object.defineProperty(navigator, 'geolocation', {value: geo, configurable: true}); } catch (e) { /* 그대로 */ }
+  }
+  // 아티팩트 뷰어처럼 localStorage가 막힌 곳: 부모가 기억해 두는 저장소로 대신한다(사장님 화면 → 설정 화면 가게 코드 자동 채움)
+  const mem = {};
+  try { localStorage.setItem('__al', '1'); localStorage.removeItem('__al'); }
+  catch (e) {
+    const ls = {getItem: k => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); post({t: 'ls-set', k, v: String(v)}); },
+                removeItem: k => { delete mem[k]; post({t: 'ls-set', k, v: null}); }, clear() {}, key: () => null, get length() { return Object.keys(mem).length; }};
+    try { Object.defineProperty(window, 'localStorage', {value: ls, configurable: true}); } catch (_) { /* 그대로 */ }
+  }
   window.fetch = (input, opt = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     if (!url.startsWith('/')) return realFetch(input, opt);
@@ -66,7 +90,8 @@
   function act(m) {
     const all = [...document.querySelectorAll(m.sel)];
     const el = m.text ? all.find(b => b.textContent.includes(m.text)) : all[0];
-    if (el && !el.disabled) {
+    const ok = !!el && !el.disabled;             // 누르기 전에 판정(누르면 버튼이 잠시 막혀 실패로 보이고 두 번 눌린다)
+    if (ok) {
       // 이 화면 안에서만 스크롤한다(scrollIntoView는 바깥 시연 페이지까지 움직인다). back이면 잠시 뒤 제자리로
       let sc = el.parentElement;
       while (sc && !(/(auto|scroll)/.test(getComputedStyle(sc).overflowY) && sc.scrollHeight > sc.clientHeight)) sc = sc.parentElement;
@@ -78,9 +103,10 @@
         if (m.back) setTimeout(() => sc.scrollTo({top: top0, behavior: 'smooth'}), 1800);
       }
       el.classList.add('vtap'); setTimeout(() => el.classList.remove('vtap'), 700);
-      if (m.value != null) { el.value = m.value; el.dispatchEvent(new Event('input', {bubbles: true})); } else el.click();
+      if (m.value != null) { el.value = m.value; el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true})); }
+      else el.click();
     }
-    post({t: 'did', id: m.id, ok: !!el && !el.disabled});
+    post({t: 'did', id: m.id, ok});
   }
   post({t: 'hello'});
 })();

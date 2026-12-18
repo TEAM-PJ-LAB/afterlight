@@ -38,8 +38,9 @@ def _no_threads():
 
 
 class VirtualPi:
-    def __init__(self, admin_token: str, session_key: str, public_url: str, browser: bool = True):
-        self.admin, self.skey, self.public, self.browser = admin_token, session_key, public_url, browser
+    def __init__(self, admin_token: str, session_key: str, public_url: str, browser: bool = True, origins: str = 'ddp'):
+        # origins='ddp': 라즈베리파이 시연 설정(deploy/set-demo-env.sh의 AFTERLIGHT_ORIGINS=ddp)과 같게 출구는 DDP 하나
+        self.admin, self.skey, self.public, self.browser, self.origins = admin_token, session_key, public_url, browser, origins
         self.app = self.hub = None
         self.gone = {}
 
@@ -54,7 +55,7 @@ class VirtualPi:
         data = os.path.join(ROOT, 'app', 'data')
         cfg = Settings(data_dir=data, db_path=os.path.join(data, 'afterlight.db'), rec_dir=os.path.join(data, 'rec'),
                        admin_token=self.admin, session_key=self.skey, public_url=self.public,
-                       params_path=os.path.join(data, 'params.json'))
+                       params_path=os.path.join(data, 'params.json'), origins=self.origins)
         self.app = api.create_app(cfg)
         self.hub = self.app.state.hub
         rows = json.loads(population_json)
@@ -126,4 +127,21 @@ class VirtualPi:
                            'devices': q('SELECT COUNT(*) FROM devices'), 'waves': q('SELECT COUNT(*) FROM waves'),
                            'offers': q('SELECT COUNT(*) FROM offers'), 'ledger': q('SELECT COUNT(*) FROM ledger'),
                            'paid': q('SELECT COALESCE(SUM(amount),0) FROM ledger'), 'events': q('SELECT COUNT(*) FROM events'),
-                           'population': q('SELECT COUNT(*) FROM population'), 'python': sys.version.split()[0]})
+                           'population': q('SELECT COUNT(*) FROM population'), 'python': sys.version.split()[0],
+                           'pending': q("SELECT COUNT(*) FROM pending_devices WHERE status IN ('waiting_store','ready')"),
+                           'reports': self._report_rows()})
+
+    def _report_rows(self) -> int:
+        p = self.hub.reports_path()
+        if not os.path.exists(p):
+            return 0
+        with open(p, encoding='utf-8') as f:
+            return max(0, sum(1 for _ in f) - 1)          # 머리줄 빼고
+
+
+def qr_matrix(text: str) -> str:
+    """가상 ESP8266 OLED용 QR(오류 정정 L, 가장 작은 판). 펌웨어 drawQR과 같은 규칙: 용량표로 판을 고른다.
+    QR 계산은 단말(QRCode 라이브러리)이 하는 일이라 허브와 상관없이 이 페이지의 파이썬으로 만든다."""
+    import segno
+    q = segno.make(text, error='l', micro=False, boost_error=False)
+    return json.dumps({'version': q.version, 'rows': [''.join('1' if c else '0' for c in row) for row in q.matrix]})

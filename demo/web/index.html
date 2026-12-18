@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AFTERLIGHT 가상 시연</title>
-<meta name="claude:search" content="AFTERLIGHT 시제품을 하드웨어 없이 브라우저 하나로 돌려 보는 시연 페이지. 라즈베리파이 허브 코드를 그대로 실행하고, 상황판 모니터·손님 폰 다섯 대·사장님 폰·ESP32 가게 단말을 가상 네트워크로 연결한다. S2 자동 시연 버튼을 누르면 퇴장 인파 배분부터 방문 확인, 단말 버튼, 와이파이 끊김 복구까지 차례로 보여 준다. 어두운 남색 바탕에 주황 강조색의 관제실 같은 화면.">
+<meta name="claude:search" content="AFTERLIGHT 시제품을 하드웨어 없이 브라우저 하나로 돌려 보는 시연 페이지. 라즈베리파이 허브 코드를 그대로 실행하고, 상황판·추천 지도 모니터, 손님 폰 다섯 대, 사장님 폰, ESP8266 가게 단말(OLED·4×4 키패드)을 가상 네트워크로 연결한다. 자동 시연 버튼을 누르면 단말 QR 설치(설정 Wi-Fi → 허브 연결 → 휴대폰 GPS), CSV 보고, 퇴장 인파 배분, 방문 확인, 와이파이 끊김 복구까지 차례로 보여 준다. 어두운 남색 바탕에 주황 강조색의 관제실 같은 화면.">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css">
 <style>
 :root{color-scheme:dark;--bg:#0b1020;--panel:#141b31;--panel2:#101730;--line:#263152;--ink:#eef2ff;--mute:#9aa6c8;--amber:#ffb547;--amber-ink:#1a1206;--green:#4ade80;--red:#f87171;--blue:#7aa2ff}
@@ -31,8 +31,8 @@ header p{margin:4px 0 0;color:var(--mute);max-width:70ch;font-size:15px}
 </style>
 <header>
   <div><h1><i></i>AFTERLIGHT 가상 시연</h1>
-  <p>라즈베리파이 허브의 실제 코드(afterlight 패키지·FastAPI 앱)를 브라우저 안 파이썬으로 그대로 돌리고, 허브·가게 단말·손님 폰 사이의 통신만 소프트웨어로 바꿨습니다. 장비 없이 이 링크 하나로 전체 흐름이 돌아갑니다.</p></div>
-  <div class="ctl"><button class="go" id="play" disabled>▶ S2 자동 시연</button><button class="ghost" id="again" disabled>처음부터</button><button class="ghost" id="wide">상황판 크게</button></div>
+  <p>라즈베리파이 허브의 실제 코드(v4: afterlight 패키지·FastAPI 앱)를 브라우저 안 파이썬으로 그대로 돌리고, 허브·ESP8266 가게 단말·사장님 폰·손님 폰 사이의 통신만 소프트웨어로 바꿨습니다. 장비 없이 이 링크 하나로 단말 설치부터 배분·보상까지 돌아갑니다.</p></div>
+  <div class="ctl"><button class="go" id="play" disabled>▶ 자동 시연</button><button class="ghost" id="again" disabled>처음부터</button><button class="ghost" id="wide">상황판 크게</button></div>
 </header>
 <div class="cap"><div id="cap"><b id="capn">부팅</b><span id="capt">가상 라즈베리파이를 켜는 중이에요…</span></div></div>
 
@@ -54,14 +54,14 @@ h2 em{font-style:normal;color:var(--ink)}
 </style>
 <main id="main">
   <section>
-    <h2>허브 HDMI 모니터 <em>상황판 · 운영자 콘솔</em><span style="margin-left:auto" id="kst" class="mono"></span></h2>
+    <h2>허브 HDMI 모니터 <em id="monname">상황판 · 운영자 콘솔</em><span class="tabs"><button id="tboard" class="on">상황판</button><button id="tmap">추천 지역 지도</button></span><span style="margin-left:auto" id="kst" class="mono"></span></h2>
     <div class="mon" id="mon">
       <div id="boot"><ol id="stages">
         <li>파이썬 런타임 받기 (Pyodide 0.27.7 · 파이썬 3.12)</li>
         <li>numpy · sqlite3 · pydantic · anyio · ssl 받기</li>
         <li>허브 코드·가게 1,896곳·녹화 인구 받기</li>
         <li>허브 켜기 (FastAPI 앱 · 배분 엔진 · SQLite 원장)</li>
-        <li>시연 가게 5곳 등록 · 단말 연결 (demo_seed.py 순서)</li>
+        <li>시연 가게 5곳 등록 (demo_seed.py 순서) · ESP8266 단말 켜기</li>
       </ol><small id="bootsub"></small></div>
     </div>
   </section>
@@ -90,7 +90,8 @@ h2 em{font-style:normal;color:var(--ink)}
     <div class="svc">
       <div><span class="dot" id="d1"></span><b>afterlight-server</b> FastAPI 앱 · <span id="pyv">파이썬</span></div>
       <div><span class="dot" id="d2"></span><b>수집기</b> 녹화 재생(서울 실시간 API는 이 페이지에서 못 부름)</div>
-      <div><span class="dot" id="d3"></span><b>터널</b> 손님 폰 → LTE → 터널 → 허브</div>
+      <div><span class="dot" id="d3"></span><b>터널</b> 손님·사장님 폰 → LTE → https 터널 → 허브</div>
+      <div><span class="dot" id="d4"></span><b>고정 IP</b> 172.30.1.61:8000 ← 가게 Wi-Fi의 ESP8266 단말</div>
     </div>
     <div class="st" id="st"></div>
     <h2 style="margin:0">가상 네트워크 <em>요청 · 응답 · 왕복 시간</em></h2>
@@ -113,28 +114,46 @@ h2 em{font-style:normal;color:var(--ink)}
   .tiny button{min-height:30px;padding:0 10px;font-size:12px;background:var(--panel);border:1px solid var(--line)}
   </style>
   <section class="field" id="field" aria-label="현장 기기"></section>
+  <section class="logs" aria-label="단말 기록">
+    <div class="box"><h2>허브 CSV 기록 <em>data/device_reports.csv</em> <span class="mono" id="csvn"></span><span style="margin-left:auto;font-weight:400;font-size:12px">단말이 보낸 한 줄 + 받은 시각·허브 가게 id</span></h2><div class="csv mono" id="csv">아직 없음</div></div>
+    <div class="box"><h2>수신 기기 <em>다른 Wi-Fi · 4초마다 stores.csv 받아 반영</em><span style="margin-left:auto;font-weight:400;font-size:12px" id="rcvst"></span></h2><div class="rcvw"><table class="rcv" id="rcv"></table></div></div>
+  </section>
 
   <style>
   .esp{background:#0d3b38;border:2px solid #155a54;border-radius:14px;padding:12px;color:#d9f7f0;box-shadow:0 14px 40px rgba(0,0,0,.45);background-image:radial-gradient(#145a53 1px,transparent 1px);background-size:10px 10px}
-  .esp .chip{background:#1b1f24;border:1px solid #2c333b;border-radius:6px;padding:8px;font-size:12px;color:#9fb3c8;display:flex;justify-content:space-between}
-  .esp .row{display:flex;align-items:center;gap:12px;margin-top:12px}
-  .led{width:26px;height:26px;border-radius:50%;background:#3a1c0c;border:2px solid #000;flex:none}
-  .led.on{background:var(--amber);box-shadow:0 0 22px 6px rgba(255,181,71,.8)}
-  .key{width:72px;height:72px;border-radius:50%;background:#20262e;border:4px solid #3b444f;color:#fff;font-size:34px;font-weight:900;padding:0;box-shadow:inset 0 -6px 0 rgba(0,0,0,.4)}
-  .key:active{transform:translateY(2px);box-shadow:none}
-  .key.p{background:#3a2a10;border-color:var(--amber);color:var(--amber)}
-  .sw{display:flex;gap:8px;margin-top:10px}.sw button{flex:1;min-height:36px;font-size:13px;background:#0a2826;border:1px solid #1c6b63;color:#d9f7f0}
+  .esp .chip{background:#1b1f24;border:1px solid #2c333b;border-radius:6px;padding:6px 8px;font-size:11.5px;color:#9fb3c8;display:flex;justify-content:space-between;gap:6px}
+  .oled{margin-top:10px;background:#05070a;border:6px solid #111;border-radius:6px;padding:4px;box-shadow:inset 0 0 0 1px #2c333b}
+  .oled canvas{display:block;width:100%;aspect-ratio:2/1;image-rendering:pixelated;image-rendering:crisp-edges}
+  .pad{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:10px;background:#151515;border-radius:8px;padding:8px}
+  .pad button{min-height:44px;padding:0;border-radius:7px;background:#2a2f36;border:1px solid #3e4651;color:#fff;font-size:19px;font-weight:800;line-height:1.05;box-shadow:inset 0 -4px 0 rgba(0,0,0,.35);user-select:none;-webkit-user-select:none;touch-action:none}
+  .pad button small{display:block;font-size:9.5px;font-weight:500;color:#8b97a8;margin:0}
+  .pad button.hot{background:#3a2a10;border-color:var(--amber);color:var(--amber)}
+  .pad button.nc{opacity:.35;cursor:not-allowed}
+  .pad button.dn{transform:translateY(2px);box-shadow:none;background:#4a3a1a}
+  .sw{display:flex;gap:6px;margin-top:10px}.sw button{flex:1;min-height:36px;font-size:12.5px;padding:0 6px;background:#0a2826;border:1px solid #1c6b63;color:#d9f7f0}
   .sw button.x{background:#3a1416;border-color:#7a2a30;color:#ffb3b3}
-  .serial{margin-top:10px;background:#03100e;border:1px solid #1c6b63;border-radius:8px;padding:8px;height:132px;overflow:auto;font-size:11.5px;color:#7ef0c6;white-space:pre-wrap;word-break:break-all}
+  .serial{margin-top:10px;background:#03100e;border:1px solid #1c6b63;border-radius:8px;padding:8px;height:150px;overflow:auto;font-size:11px;color:#7ef0c6;white-space:pre-wrap;word-break:break-all}
   .esp small{display:block;color:#9fd8cc;font-size:12px;margin-top:6px}
+  .scan{margin-top:6px;display:flex;gap:6px}.scan button{flex:1;min-height:34px;font-size:12.5px;background:var(--amber);color:var(--amber-ink);font-weight:800;padding:0 8px}
+  .net{font-size:12px;color:var(--mute);margin-top:4px}.net b{color:var(--ink)}
+  .tabs{display:inline-flex;gap:4px;margin-left:8px}.tabs button{min-height:28px;padding:0 10px;font-size:13px;background:var(--panel);border:1px solid var(--line);color:var(--mute)}
+  .tabs button.on{background:var(--amber);color:var(--amber-ink);border-color:var(--amber);font-weight:700}
+  .logs{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px}
+  @media(max-width:1100px){.logs{grid-template-columns:minmax(0,1fr)}}
+  .logs .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+  .csv{background:#070b18;border:1px solid var(--line);border-radius:10px;padding:8px;font-size:11.5px;height:170px;overflow:auto;white-space:pre;color:#c7d2fe}
+  .csv .new{color:var(--amber)}
+  .rcv{width:100%;border-collapse:collapse;font-size:13px}.rcv th,.rcv td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+  .rcv th{color:var(--mute);font-weight:600;font-size:12px}.rcv td.n{font-variant-numeric:tabular-nums}.rcv tr.chg td{color:var(--amber)}
+  .rcvw{height:170px;overflow:auto}
   </style>
   <section style="grid-column:1/-1">
     <details style="background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px">
       <summary style="cursor:pointer;font-weight:700">무엇이 진짜이고 무엇을 흉내 냈나</summary>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-top:10px;font-size:15px;color:var(--mute)">
-        <div><b style="color:var(--green)">그대로 돌리는 것</b><br>허브 코드 원본(hub.py·engine.py·api.py·db.py·config.py), 화면 3개(상황판·손님·사장님), 배분 계산, SQLite 원장, 세션 쿠키 서명, 단말 토큰·seq 중복 처리. 같은 S2 조건에서 노트북 파이썬과 결과가 한 자리까지 같음을 대조했습니다(같은 5곳, 배정 10팀, 1순위 5명 모두 다름, 예측 이탈 440.16 → 435.86팀).</div>
-        <div><b style="color:var(--amber)">소프트웨어로 바꾼 것</b><br>HTTP → 가상 네트워크(지연 가정: 와이파이 3~15ms, LTE·터널 35~90ms). 웹 서버 스레드 → 바로 호출. ESP32 펌웨어 → 같은 규칙의 자바스크립트(seq·대기열 32개·5초 재시도·2초 시간 제한·LED). 지도 타일 → 같은 OSM 도보망 선. 실시간 인구 수집 → 12/18 녹화 재생.</div>
-        <div><b style="color:var(--red)">이 페이지가 못 하는 것</b><br>서울 실시간 API 호출, 실제 폰 카메라·QR, 여러 사람이 한 허브에 접속(허브는 이 브라우저 안에 하나). 상황판 QR은 이 시연 페이지 주소를 담고, 찍은 폰에서는 따로 허브가 켜집니다. 보상 1원당 증분 매출은 실측이 아닌 모델 추정입니다.</div>
+        <div><b style="color:var(--green)">그대로 돌리는 것</b><br>허브 코드 원본(v4 hub.py·engine.py·api.py·db.py·config.py), 화면 5개(상황판·손님·사장님·단말 설정·추천 지도), 배분 계산, SQLite 원장, 세션 쿠키 서명, 단말 QR 연결(연결 코드·claim·토큰)·CSV 보고·seq 중복 처리, CSV 내보내기. 같은 S2 조건에서 노트북 파이썬과 결과가 한 자리까지 같음을 대조했습니다(같은 5곳, 배정 10팀, 1순위 5명 모두 다름, 예측 이탈 440.16 → 435.86팀).</div>
+        <div><b style="color:var(--amber)">소프트웨어로 바꾼 것</b><br>HTTP → 가상 네트워크(지연 가정: 와이파이 3~15ms, LTE·터널 35~90ms). 웹 서버 스레드 → 바로 호출. ESP8266 펌웨어(v1.0.2) → 같은 규칙의 자바스크립트(설정 Wi-Fi·OLED QR·hello·3초 config 확인·CSV 13칸·마지막 값만 보내기·2→30초 재시도·15초 허브 값 맞춤·플래시 저장·길게 3초·동시 5초). 휴대폰 GPS → 가게 좌표 근처의 가상 위치(https에서만, 실제 브라우저와 같은 조건). 지도 타일 → 같은 OSM 도보망 선. 실시간 인구 수집 → 12/18 녹화 재생.</div>
+        <div><b style="color:var(--red)">이 페이지가 못 하는 것</b><br>서울 실시간 API 호출, 실제 폰 카메라·QR(OLED QR은 이 페이지 안의 사장님 폰이 읽음), 여러 사람이 한 허브에 접속(허브는 이 브라우저 안에 하나). 상황판 QR은 이 시연 페이지 주소를 담고, 찍은 폰에서는 따로 허브가 켜집니다. 보상 1원당 증분 매출은 실측이 아닌 모델 추정입니다.</div>
       </div>
     </details>
   </section>
@@ -148,7 +167,6 @@ const PUBLIC = window.AL_PUBLIC || (location.hostname.endsWith('.github.io')
   ? location.origin + location.pathname.replace(/[^/]*$/, '').replace(/\/$/, '')
   : 'https://claude.ai/artifact/TzsYJmrqNSfRMsJGFGS64x');
 const REPLAY = '2026-12-18 19:00';                     // 녹화 재생 시작(퇴장 물결이 보이는 저녁)
-const DEV_TOKEN = 'esp32-demo-token-0001';
 const ADMIN = 'adm-' + [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -160,9 +178,12 @@ const hhmmss = () => new Date().toLocaleTimeString('en-GB', {timeZone: 'Asia/Seo
 // ---------- 기기와 연결 경로 ----------
 const DEV = {
   kiosk: {label: '상황판 모니터', short: '모니터', ip: '127.0.0.1', lat: [1, 3], c: '#7aa2ff'},
-  laptop: {label: '운영자 노트북', short: '운영자', ip: '192.168.0.20', lat: [3, 10], c: '#c4b5fd'},
-  esp32: {label: '가게 단말', short: 'ESP32', ip: '192.168.0.40', lat: [4, 15], c: '#5eead4'},
+  kmap: {label: '지도 모니터', short: '지도', ip: '127.0.0.1', lat: [1, 3], c: '#7aa2ff'},
+  laptop: {label: '운영자 노트북', short: '운영자', ip: '172.30.1.20', lat: [3, 10], c: '#c4b5fd'},
+  esp: {label: 'ESP8266 단말(같은 망)', short: 'ESP8266', ip: '172.30.1.41', lat: [4, 15], c: '#5eead4'},
+  espT: {label: 'ESP8266 단말(터널)', short: 'ESP8266↗', ip: '127.0.0.1', fwd: '211.234.180.41', lat: [40, 110], c: '#5eead4'},
   owner: {label: '사장님 폰', short: '사장님', ip: '127.0.0.1', fwd: '211.36.142.17', lat: [35, 80], c: '#fbbf24'},
+  recv: {label: '수신 기기(다른 Wi-Fi)', short: '수신 기기', ip: '127.0.0.1', fwd: '175.223.30.9', lat: [30, 70], c: '#a3e635'},
 };
 for (let i = 1; i <= 5; i++) DEV['p' + i] = {label: '손님 ' + i, short: '손님' + i, ip: '127.0.0.1', fwd: `223.38.${20 + i}.${100 + i * 7}`, lat: [35, 90], c: '#f9a8d4'};
 const FRAMES = {};
@@ -170,8 +191,8 @@ let py, PI, hubOn = false, rid = 0, nReq = 0, sumMs = 0;
 
 // ---------- 가상 네트워크: 기기 → (지연) → 허브(ASGI) → (지연) → 기기 ----------
 const LOG = [];
-function log(dev, method, url, status, ms, hubMs) {
-  LOG.unshift({t: hhmmss(), dev, method, url, status, ms, hubMs});
+function log(dev, method, url, status, ms, hubMs, to = '허브') {
+  LOG.unshift({t: hhmmss(), dev, method, url, status, ms, hubMs, to});
   if (LOG.length > 120) LOG.length = 120;
   drawLog();
 }
@@ -180,7 +201,7 @@ function drawLog() {
   if (logPend) return; logPend = true;
   requestAnimationFrame(() => {
     logPend = false;
-    $('net').innerHTML = LOG.slice(0, 60).map(e => `<div><i>${e.t}</i><i style="color:${DEV[e.dev].c}">${esc(DEV[e.dev].short)} → 허브</i><i title="${esc(e.url)}">${esc(e.method)} ${esc(e.url)}</i><i class="${e.status >= 400 || e.status < 0 ? 'e' : e.status === 'SSE' ? 's' : ''}">${e.status < 0 ? '끊김' : e.status}</i><i>${e.ms == null ? '' : Math.round(e.ms) + 'ms'}</i></div>`).join('');
+    $('net').innerHTML = LOG.slice(0, 60).map(e => `<div><i>${e.t}</i><i style="color:${DEV[e.dev].c}">${esc(DEV[e.dev].short)} → ${e.to}</i><i title="${esc(e.url)}">${esc(e.method)} ${esc(e.url)}</i><i class="${e.status >= 400 || e.status < 0 ? 'e' : e.status === 'SSE' ? 's' : ''}">${e.status < 0 ? '끊김' : e.status}</i><i>${e.ms == null ? '' : Math.round(e.ms) + 'ms'}</i></div>`).join('');
   });
 }
 async function hubCall(dev, method, url, headers = [], body = '', sink) {
@@ -222,20 +243,30 @@ async function openStream(dev, win, sid, url) {
   STREAMS.delete(key); post({k: 'err'});
 }
 function dropStreams(dev) { for (const [k, s] of STREAMS) if (!dev || k.startsWith(dev + ':')) s.rid && PI.disconnect(s.rid); }
-const DID = new Map(), HELLO = {};
+const DID = new Map(), HELLO = {}, LSMEM = {};
 addEventListener('message', async e => {
   const m = e.data;
   if (!m || !m.al || !m.dev) return;
   const fr = FRAMES[m.dev];
   if (!fr || e.source !== fr.contentWindow) return;
   const reply = x => e.source.postMessage({al: 1, ...x}, '*');
-  if (m.t === 'req') {
+  if (m.t === 'req' && m.dev === 'owner' && OWNER_NET === 'ap') {     // 단말 설정 Wi-Fi: 허브가 아니라 단말(192.168.4.1)이 답한다
+    const t0 = performance.now(); await sleep(rnd([4, 12]));
+    const j = ESP.portal(m.method, m.url, m.body);
+    log('owner', m.method, '192.168.4.1' + m.url.replace('/portal', ''), j ? 200 : -1, performance.now() - t0, null, '단말');
+    reply(j ? {t: 'res', id: m.id, status: 200, headers: [['content-type', 'application/json']], body: JSON.stringify(j)} : {t: 'res', id: m.id, err: 1});
+  } else if (m.t === 'gps') {
+    await sleep(rnd([600, 1400]));                                        // 실내 GPS: 가게 좌표 근처, 정확도 ±8~14m
+    const o = OWN[STORE1], a = rnd([8, 14]);
+    reply({t: 'gps', id: m.id, pos: {latitude: o.lat + rnd([-4, 4]) / 110540, longitude: o.lon + rnd([-4, 4]) / 88200, accuracy: a}});
+  } else if (m.t === 'ls-set') { if (m.v == null) delete LSMEM[m.k]; else LSMEM[m.k] = m.v; }
+  else if (m.t === 'req') {
     try { const r = await hubCall(m.dev, m.method, m.url, m.headers, m.body); reply({t: 'res', id: m.id, status: r.status, headers: r.headers, body: r.body}); }
     catch (err) { reply({t: 'res', id: m.id, err: 1}); }
   } else if (m.t === 'sse-open') openStream(m.dev, e.source, m.id, m.url);
   else if (m.t === 'sse-close') { const s = STREAMS.get(m.dev + ':' + m.id); s?.rid && PI.disconnect(s.rid); }
   else if (m.t === 'did') DID.get(m.id)?.(m.ok);
-  else if (m.t === 'hello') { dropStreams(m.dev); HELLO[m.dev]?.(); }
+  else if (m.t === 'hello') { dropStreams(m.dev); reply({t: 'ls', data: LSMEM}); HELLO[m.dev]?.(); }
 });
 let didN = 0;
 async function tap(dev, sel, text, value, timeout = 15000, back = false) {        // 화면의 버튼을 사람처럼 누른다
@@ -271,9 +302,10 @@ function observe(dev, method, path, status, text, reqBody) {
   if (dev === 'owner' && path === '/api/store/me') ownerReady = j.store_id;
   if (path === '/api/board/state') LAST = j;
   if (path === '/api/admin/waves' && method === 'POST') WAVES++;
+  if (path === '/api/device/report') csvRefresh();
 }
 
-// ---------- 손님 폰 5대 · 사장님 폰 · ESP32 단말 ----------
+// ---------- 손님 폰 5대 · 사장님 폰 · ESP8266 단말 ----------
 const QRICON = '<svg width="56" height="56" viewBox="0 0 7 7" fill="#9aa6c8"><path d="M0 0h3v3H0zM4 0h3v3H4zM0 4h3v3H0zM1 1h1v1H1zM5 1h1v1H5zM1 5h1v1H1zM4 4h1v1H4zM6 4h1v1H6zM5 5h1v1H5zM4 6h1v1H4zM6 6h1v1H6z" fill-rule="evenodd"/></svg>';
 function frame(dev) {
   const f = document.createElement('iframe');
@@ -312,77 +344,407 @@ async function openOwner(sid) {
   await until(() => ownerReady === sid, 15000, '사장님 화면');
 }
 
-class Esp32 {                                       // firmware/esp32_terminal.ino와 같은 규칙
-  constructor() { this.flash = {seq: 0, q: []}; this.power = true; this.wifi = true; this.lines = []; }
+// ---------- ESP8266 가게 단말: firmware/esp8266_store_node(v1.0.2)와 같은 규칙 ----------
+const FW = 'esp8266-1.0.2', CHIP = '3c71bf', DEV_ID = 'esp8266-' + CHIP, AP_SSID = ('AFTERLIGHT-' + CHIP.slice(2)).toUpperCase();
+const LAN_URL = 'http://172.30.1.61:8000';                  // config.h DEFAULT_LAN_URL: 라즈베리파이 고정 IP(v4)
+const STORE_WIFI = [{ssid: 'PJ-STORE-2.4G', rssi: -47}, {ssid: 'iptime_2G', rssi: -73}];   // 가게 주변 2.4GHz Wi-Fi(가상)
+const KEYPAD = [['1', '2', '3', ''], ['4', '5', '6', ''], ['7', '8', '9', ''], ['*', '0', '#', '']];   // S1~S16. 넷째 열은 배선 안 함
+const ROLE = {'#': '들어옴', '*': '나감', '0': '돌려보냄'};
+const rstr = (n, ch) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => ch[b % ch.length]).join('');
+const M = {PORTAL: 'portal', CONNECT: 'connect', PAIR: 'pair', RUN: 'run', TSET: 'tableset'};
+const OLED = {};
+class Esp8266 {
+  constructor() { this.flash = {}; this.power = true; this.wifi = true; this.lines = []; this.down = new Map(); this.qrc = new Map(); }
+  now() { return performance.now() - this.t0; }
+  serial(s) { this.lines.push(s); if (this.lines.length > 60) this.lines.shift(); const el = $('serial'); el.textContent = this.lines.join('\n'); el.scrollTop = 1e9; }
+  saveCfg() { this.flash.cfg = {...this.cfg}; }
+  saveState() { this.flash.st = {...this.st}; this.stDirty = 0; }
+  markState() { this.stDirty = this.now() || 1; }                 // 플래시는 2초 모아서 쓴다
+  toastMsg(t, ms = 1500) { this.toast = t; this.toastUntil = this.now() + ms; this.dirty = true; }
   boot() {
-    this.t0 = performance.now(); this.lastSeq = this.flash.seq; this.q = this.flash.q.map(x => ({...x}));
-    this.lastTry = this.lastPoll = 0; this.failing = this.online = this.authBad = this.busy = false;
-    this.blinkLeft = this.blinkAt = 0; this.led = false;
-    this.serial(`AFTERLIGHT 단말 esp32-01 시작, seq=${this.lastSeq}, 못 보낸 누름 ${this.q.length}개`);
+    this.t0 = performance.now();
+    const c = this.cfg = {ssid: '', pass: '', pub: '', lan: '', claim: '', ap: '', token: '', sid: '', sname: '', lat: 0, lon: 0, ...(this.flash.cfg || {})};
+    this.st = {total: 0, used: 0, seq: 0, turn: 0, ...(this.flash.st || {})};
+    this.serial(`\n[AFTERLIGHT] 가게 단말 시작 ${FW}`);
+    let ch = false;
+    if (c.claim.length < 10) { c.claim = rstr(12, 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'); ch = true; }
+    if (c.ap.length < 8) { c.ap = rstr(8, '0123456789'); ch = true; }
+    if (!c.lan) { c.lan = LAN_URL; ch = true; }
+    if (ch) this.saveCfg();
+    this.serial(`[단말] id ${DEV_ID}  가게 ${c.sid}  토큰 ${c.token ? '있음' : '없음'}  값 ${this.st.used}/${this.st.total} seq ${this.st.seq}`);
+    Object.assign(this, {portalOn: false, sta: 0, setupUrl: '', helloOk: false, online: false, authFails: 0, incoming: 0, waveOn: false,
+      pending: false, lastChange: 0, nextTry: 0, backoff: 2000, lastHello: 0, lastPair: 0, lastState: 0, lastConfig: 0, lanFail: 0,
+      ev: 'change', toast: '', toastUntil: 0, tsStep: 0, tsBuf: '', wifiFailed: false, linkAt: Infinity, connectedAt: 0, busy: false,
+      comboAt: 0, portalMsg: '', base: '', stDirty: 0, qrNow: '', dirty: true});
+    this.down.clear();
+    if (!c.ssid) { this.mode = M.PORTAL; this.startPortal(); }
+    else { this.mode = M.CONNECT; this.connectStart = 0; this.linkAt = this.known() ? 1500 : Infinity; }
+    $('espname').textContent = c.sname || '설정 전';
   }
-  ms() { return performance.now() - this.t0; }
-  serial(s) { this.lines.push(s); if (this.lines.length > 40) this.lines.shift(); const el = $('serial'); el.textContent = this.lines.join('\n'); el.scrollTop = 1e9; }
-  save() { this.flash.q = this.q.map(x => ({...x})); }
-  press(d) {
-    if (!this.power) return;
-    if (this.q.length === 32) { this.blink(3); return; }
-    this.lastSeq++; this.flash.seq = this.lastSeq;              // 보내기 전에 플래시에 저장
-    this.q.push({d, seq: this.lastSeq}); this.save(); this.lastTry = 0; this.draw();
+  known() { return STORE_WIFI.some(w => w.ssid === this.cfg.ssid); }
+  up() { return this.power && this.wifi && !!this.cfg.ssid && this.now() >= this.linkAt; }
+  setWifi(v) {                                          // 공유기 Wi-Fi가 끊김/살아남(단말은 자동 다시 연결, 약 1초)
+    this.wifi = v;
+    if (v && this.power && this.known() && this.mode !== M.PORTAL) this.linkAt = Math.min(this.linkAt, this.now() + 1000);
+    if (!v) this.linkAt = Infinity;
+    this.serial(v ? '[Wi-Fi] 공유기 켜짐' : '[Wi-Fi] 공유기 끊김'); this.dirty = true; drawEsp();
   }
-  blink(n) { this.blinkLeft = n * 2; this.blinkAt = 0; }
-  async http(method, path, body) {                             // HTTPClient 2초 제한. 같은 망 → 안 되면 공개 주소
-    for (let k = 0; k < 2; k++) {
-      try {
-        return await Promise.race([hubCall('esp32', method, path, [['x-device-token', DEV_TOKEN], ['content-type', 'application/json']], body),
-          sleep(2000).then(() => { throw new Error('timeout'); })]);
-      } catch (e) { if (!this.power) break; }
+  setPower(v) { this.power = v; if (v) this.boot(); else { if (OWNER_NET === 'ap') toLte(); this.dirty = true; this.render(); } drawEsp(); }
+  startPortal() {
+    if (this.portalOn) return;
+    this.portalOn = true; this.sta = 0;
+    this.serial(`[설정 Wi-Fi] 이름 ${AP_SSID}  비밀번호 ${this.cfg.ap}  → http://192.168.4.1`); this.dirty = true;
+  }
+  stopPortal() { if (!this.portalOn) return; this.portalOn = false; this.sta = 0; this.serial('[설정 Wi-Fi] 끔'); if (OWNER_NET === 'ap') toLte(); this.dirty = true; }
+  // ---- 설정 Wi-Fi(192.168.4.1) 화면: portal.html이 부른다(handleRoot·handleSave·handleStatus) ----
+  portal(method, url, body) {
+    if (!this.power || !this.portalOn) return null;
+    const path = url.split('?')[0], c = this.cfg;
+    if (path === '/portal/root') return {device_id: DEV_ID, msg: this.portalMsg, nets: STORE_WIFI, ssid: c.ssid, pub: c.pub, lan: c.lan};
+    if (path === '/portal/status') {
+      const msg = this.up() ? '연결됨 (172.30.1.41). 잠시 뒤 이 Wi-Fi가 꺼집니다. 단말 화면의 새 QR을 찍으세요.'
+        : this.mode === M.CONNECT ? '가게 Wi-Fi에 연결하는 중...' : (this.portalMsg || '대기 중');
+      return {msg, connected: this.up()};
     }
-    return {status: -1, body: ''};
+    if (path === '/portal/save' && method === 'POST') {
+      const f = new URLSearchParams(body), trim = u => u.trim().replace(/\/+$/, '');
+      const s = (f.get('ssid2') || '').trim() || (f.get('ssid') || '').trim();
+      let pub = trim(f.get('pub') || ''), lan = trim(f.get('lan') || '');
+      if (!s) { this.portalMsg = 'Wi-Fi 이름을 넣어 주세요'; return {ok: false}; }
+      if (pub && !/^https?:\/\//.test(pub)) pub = 'https://' + pub;
+      if (lan && !lan.startsWith('http')) lan = 'http://' + lan;
+      if (!pub && !lan) { this.portalMsg = '허브 주소를 하나는 넣어 주세요'; return {ok: false}; }
+      Object.assign(c, {ssid: s, pass: f.get('pass') || '', pub, lan}); this.saveCfg();
+      this.portalMsg = '연결 중: ' + s;
+      this.mode = M.CONNECT; this.connectStart = this.now(); this.linkAt = this.known() && this.wifi ? this.now() + 1500 : Infinity;
+      this.dirty = true;
+      return {ok: true};
+    }
+    return {error: 'not_found'};
   }
+  // ---- 허브 통신: 같은 망 주소 먼저, 안 되면 공개 주소(같은 망 실패 뒤 60초는 바로 공개 주소) ----
+  async raw(base, method, path, body, ctype, auth) {
+    if (!base || !this.up()) return {status: -1, body: ''};
+    const tls = base.startsWith('https://'), hs = [];
+    if (auth) hs.push(['x-device-token', this.cfg.token]);
+    if (ctype) hs.push(['content-type', ctype]);
+    try {
+      return await Promise.race([hubCall(tls ? 'espT' : 'esp', method, path, hs, body),
+        sleep(tls ? 8000 : 2500).then(() => { throw new Error('timeout'); })]);
+    } catch (e) { return {status: -1, body: ''}; }
+  }
+  async call(method, path, body = '', ctype = null, auth = false) {
+    const c = this.cfg;
+    if (c.lan && this.now() > this.lanFail) {
+      const r = await this.raw(c.lan, method, path, body, ctype, auth);
+      if (r.status > 0) { this.base = c.lan; return r; }
+      this.lanFail = this.now() + 60000;
+    }
+    const r = await this.raw(c.pub, method, path, body, ctype, auth);
+    if (r.status > 0) this.base = c.pub;
+    return r;
+  }
+  adopt(j) {
+    const p = String(j.public_base || '').replace(/\/+$/, '');
+    if (p.startsWith('https://') && p !== this.cfg.pub) { this.serial(`[허브] 공개 주소 바뀜: ${this.cfg.pub} → ${p}`); this.cfg.pub = p; this.saveCfg(); }
+  }
+  // ---- QR 연결 ----
+  async hello() {
+    const r = await this.call('POST', '/api/device/hello', JSON.stringify({device_id: DEV_ID, claim: this.cfg.claim, fw: FW, display: true}), 'application/json');
+    this.online = r.status > 0;
+    this.serial(`[연결] hello ${r.status} ${r.body}`);
+    if (r.status !== 200) return;
+    let j; try { j = JSON.parse(r.body); } catch (e) { return; }
+    this.adopt(j);
+    const prev = this.setupUrl;
+    this.setupUrl = j.setup_url || ''; this.helloOk = !!this.setupUrl;
+    if (this.helloOk && this.setupUrl !== prev) this.serial(`==================================================\n[연결] 휴대폰으로 이 주소를 여세요: ${this.setupUrl}\n==================================================`);
+    this.dirty = true;
+  }
+  applyConfig(j, first) {
+    if (first) { if (!j.device_token) return false; this.cfg.token = j.device_token; }
+    const c = this.cfg;
+    c.sid = j.store_id ?? c.sid; c.sname = j.store_name ?? c.sname; c.lat = j.lat ?? c.lat; c.lon = j.lon ?? c.lon;
+    this.adopt(j); this.saveCfg();
+    if (first) {
+      const t = j.total || 0, u = j.used || 0;
+      if (t > 0) { this.st.total = t; this.st.used = Math.max(0, Math.min(u, t)); }
+      this.st.seq = 0; this.saveState();                     // 새 토큰 = 허브의 seq 기록도 새로 시작
+    }
+    $('espname').textContent = c.sname || '설정 전';
+    return true;
+  }
+  async pairLoop() {
+    const now = this.now();
+    if (!this.helloOk) { if (now - this.lastHello > 5000 || !this.lastHello) { this.lastHello = now || 1; await this.hello(); } return; }
+    if (now - this.lastHello > 60000) { this.lastHello = now; await this.hello(); return; }   // 1분마다 다시 인사(설정 주소가 바뀌면 QR 갱신)
+    if (now - this.lastPair < 3000) return;
+    this.lastPair = now;
+    const r = await this.call('GET', `/api/device/config?device_id=${encodeURIComponent(DEV_ID)}&claim=${encodeURIComponent(this.cfg.claim)}`);
+    this.online = r.status > 0;
+    if (r.status === 202) return;                              // 아직 휴대폰에서 설정 중
+    if (r.status === 404 || r.status === 410) { this.helloOk = false; return; }
+    if (r.status !== 200) return;
+    let j; try { j = JSON.parse(r.body); } catch (e) { return; }
+    if (!this.applyConfig(j, true)) return;
+    const c = this.cfg;
+    this.serial(`[연결] 완료: 가게 ${c.sid} (${c.sname}) 위치 ${(+c.lat).toFixed(6)},${(+c.lon).toFixed(6)} 테이블 ${this.st.used}/${this.st.total}`);
+    this.mode = M.RUN; this.toastMsg('PAIRED', 2000);
+    this.queue('paired');
+  }
+  // ---- 평소: 값이 바뀌면 CSV 한 줄(13칸), 15초마다 허브 값 맞추기 ----
+  queue(ev) { this.st.seq++; this.ev = ev; this.pending = true; this.lastChange = this.now(); this.nextTry = 0; this.backoff = 2000; this.markState(); this.dirty = true; }
+  csvLine() {
+    const c = this.cfg, s = this.st, rssi = (STORE_WIFI.find(w => w.ssid === c.ssid) || {rssi: -60}).rssi - Math.round(Math.random() * 3);
+    return [DEV_ID, c.sid, s.seq, this.ev, s.used, s.total, Math.max(0, s.total - s.used), s.turn, (+c.lat).toFixed(6), (+c.lon).toFixed(6),
+      rssi, Math.floor(this.now() / 1000), FW].join(',');
+  }
+  adoptHub(j) { this.incoming = j.incoming ?? this.incoming; this.waveOn = j.wave_on ?? this.waveOn; this.adopt(j); }
+  unpair(why) { this.serial(`[연결] 토큰이 더 이상 맞지 않음(${why}) → QR 설정 다시`); this.cfg.token = ''; this.saveCfg(); Object.assign(this, {helloOk: false, setupUrl: '', mode: M.PAIR, authFails: 0, dirty: true}); }
   async sendLoop() {
-    if (!this.q.length || !this.wifi) return;
-    if (this.lastTry && this.ms() - this.lastTry < 5000) return;    // 실패하면 5초마다 같은 seq로 다시
-    this.lastTry = this.ms() || 1;
-    const p = this.q[0];
-    const r = await this.http('POST', '/api/device/tables', JSON.stringify({device_id: 'esp32-01', delta: p.d, seq: p.seq}));
+    if (!this.pending || !this.up()) return;
+    const now = this.now();
+    if (now - this.lastChange < 300) return;                  // 연달아 누르면 마지막 값만
+    if (this.nextTry && now < this.nextTry) return;
+    const sent = this.st.seq, line = this.csvLine();
+    const r = await this.call('POST', '/api/device/report', line, 'text/csv', true);
+    this.serial(`[보냄] ${line} → ${r.status} ${r.body}`);
     if (!this.power) return;
     if (r.status === 200) {
-      this.q.shift(); this.lastTry = 0; this.online = true; this.authBad = false; this.save(); this.failing = false; this.blink(1);
-      this.serial(`반영 seq=${p.seq} ${r.body}`);
-    } else {
-      if (!this.failing) this.blink(3);
-      this.failing = true; this.online = r.status > 0;
-      this.serial(`실패 seq=${p.seq} code=${r.status} ${r.body}`);
-      if (r.status === 401) this.authBad = true;
-      if ([401, 409, 422].includes(r.status)) { this.q.shift(); this.lastTry = 0; this.save(); }
+      this.online = true; this.authFails = 0;
+      if (this.st.seq === sent) this.pending = false;          // 보내는 동안 또 눌렀으면 그 값을 다시 보낸다
+      try { this.adoptHub(JSON.parse(r.body)); } catch (e) { /* 그대로 */ }
+      this.backoff = 2000; this.nextTry = 0; this.dirty = true;
+      return;
     }
+    this.online = r.status > 0 && r.status !== 401;
+    if (r.status === 401 && ++this.authFails >= 3) { this.unpair('401'); return; }
+    if (r.status === 409 || r.status === 422) { this.pending = false; this.lastState = 0; this.toastMsg('REJECTED'); return; }
+    this.nextTry = this.now() + this.backoff; this.backoff = Math.min(this.backoff * 2, 30000);   // 2초 → 30초로 늘리며 다시
+    this.dirty = true;
   }
-  async pollLoop() {
-    if (this.ms() - this.lastPoll < 10000 || !this.wifi) return;
-    this.lastPoll = this.ms();
-    const r = await this.http('GET', '/api/device/state?device_id=esp32-01', '');
-    if (!this.power) return;
+  async stateLoop() {
+    const now = this.now();
+    if (this.lastState && now - this.lastState < 15000) return;
+    this.lastState = now || 1;
+    const r = await this.call('GET', `/api/device/state?device_id=${encodeURIComponent(DEV_ID)}`, '', null, true);
     this.online = r.status === 200;
-    if (r.status === 401) this.authBad = true; else if (r.status === 200) this.authBad = false;
-    this.serial(`상태 ${r.status} ${r.body}`);
+    if (r.status === 401 && ++this.authFails >= 3) { this.unpair('401'); return; }
+    if (r.status === 200) {
+      this.authFails = 0;
+      let j; try { j = JSON.parse(r.body); } catch (e) { return; }
+      this.adoptHub(j);
+      if (!this.pending && this.mode === M.RUN && j.total != null) {   // 안 보낸 값이 없을 때만 허브 값을 따른다
+        const t = j.total || this.st.total, u = j.used ?? this.st.used;
+        if (t > 0 && (t !== this.st.total || u !== this.st.used)) {
+          this.serial(`[맞춤] 허브 값 반영 ${this.st.used}/${this.st.total} → ${u}/${t}`);
+          this.st.total = t; this.st.used = Math.max(0, Math.min(u, t)); this.markState(); this.toastMsg('SYNCED');
+        }
+      }
+    }
+    this.dirty = true;
+  }
+  async configLoop() {                                         // 가게 코드·위치가 웹에서 바뀌었으면 받는다(10분마다)
+    const now = this.now();
+    if (this.lastConfig && now - this.lastConfig < 600000) return;
+    this.lastConfig = now || 1;
+    const r = await this.call('GET', `/api/device/config?device_id=${encodeURIComponent(DEV_ID)}`, '', null, true);
+    if (r.status === 200) { try { this.applyConfig(JSON.parse(r.body), false); } catch (e) { /* 그대로 */ } }
+  }
+  // ---- 키패드 ----
+  keyDown(k) {
+    if (!this.power || !k || this.down.has(k)) return;
+    const i = KEYPAD.flat().indexOf(k), d = {t: this.now(), used: false};
+    this.down.set(k, d);
+    this.serial(`key r${Math.floor(i / 4) + 1} c${i % 4 + 1} '${k}'`);
+    if (this.mode === M.TSET) { d.used = true; this.shortKey(k); }   // 설정 화면은 누르는 순간 반응
+  }
+  keyUp(k) { const d = this.down.get(k); if (!d) return; this.down.delete(k); if (!d.used && this.mode !== M.TSET) this.shortKey(k); }
+  holdLoop() {
+    const now = this.now(), P = this.down.get('#'), N = this.down.get('*');
+    if (P && N) {                                              // * + # 5초: 공장 초기화
+      if (!this.comboAt) this.comboAt = now || 1;
+      P.used = N.used = true;
+      if (now - this.comboAt >= 5000) { this.comboAt = 0; this.factoryReset(); }
+      return;
+    }
+    this.comboAt = 0;
+    if (this.mode === M.TSET) return;
+    for (const k of ['*', '0']) { const d = this.down.get(k); if (d && !d.used && now - d.t >= 3000) { d.used = true; this.longKey(k); } }
+  }
+  shortKey(k) {
+    const s = this.st;
+    if (this.mode === M.TSET) {
+      if (k >= '0' && k <= '9') { if (this.tsBuf.length < 3) this.tsBuf += k; }
+      else if (k === '*') { if (this.tsBuf) this.tsBuf = this.tsBuf.slice(0, -1); else { this.mode = M.RUN; this.toastMsg('CANCEL'); } }
+      else if (k === '#') {
+        const v = parseInt(this.tsBuf || '0', 10);
+        if (this.tsStep === 0) {
+          if (v < 1 || v > 500) { this.toastMsg('1~500'); this.tsBuf = ''; }
+          else { s.total = v; this.tsStep = 1; this.tsBuf = String(Math.min(s.used, v)); }
+        } else if (v > s.total) { this.toastMsg('> TOTAL'); this.tsBuf = ''; }
+        else { s.used = v; this.mode = M.RUN; this.queue('set'); this.toastMsg('SAVED'); }
+      }
+      this.dirty = true; return;
+    }
+    if (this.mode !== M.RUN) return;
+    if (k === '#') {
+      if (s.total <= 0) return this.toastMsg('SET TOTAL');
+      if (s.used >= s.total) return this.toastMsg('FULL');
+      s.used++; this.queue('in'); this.toastMsg('+1');
+    } else if (k === '*') {
+      if (s.used <= 0) return this.toastMsg('EMPTY');
+      s.used--; this.queue('out'); this.toastMsg('-1');
+    } else if (k === '0') { s.turn++; this.queue('turnaway'); this.toastMsg('TURNED'); }
+  }
+  longKey(k) {
+    if (this.mode !== M.RUN) return;
+    if (k === '0') { this.mode = M.TSET; this.tsStep = 0; this.tsBuf = this.st.total > 0 ? String(this.st.total) : ''; this.dirty = true; }
+    else if (k === '*') { this.st.used = 0; this.queue('reset'); this.toastMsg('RESET 0'); }
+  }
+  factoryReset() {
+    this.serial('[초기화] 공장 초기화: Wi-Fi·연결 정보·값을 지우고 다시 시작');
+    this.flash = {}; this.boot(); drawEsp();
+  }
+  // ---- Wi-Fi 관리 ----
+  wifiLoop() {
+    const now = this.now(), up = this.up();
+    if (this.mode === M.PORTAL) return;
+    if (this.mode === M.CONNECT) {
+      if (up) {
+        this.connectedAt = now || 1;
+        this.serial(`[Wi-Fi] 연결됨 ${this.cfg.ssid} IP 172.30.1.41 RSSI ${(STORE_WIFI.find(w => w.ssid === this.cfg.ssid) || {}).rssi}`);
+        this.portalMsg = ''; this.wifiFailed = false;
+        this.mode = this.cfg.token ? M.RUN : M.PAIR;
+        Object.assign(this, {lastState: 0, lastConfig: 0, helloOk: false, lastHello: 0, dirty: true});
+        if (this.cfg.token && this.st.seq > 0) this.pending = true;   // 꺼지기 전에 못 보낸 값이 있으면 다시
+      } else if (now - this.connectStart > 30000 && !this.portalOn) {
+        this.serial('[Wi-Fi] 30초 동안 연결 안 됨 → 설정 Wi-Fi를 켬(계속 연결도 시도)');
+        this.portalMsg = '가게 Wi-Fi 연결 실패. 이름·비밀번호를 확인하세요'; this.wifiFailed = true; this.startPortal();
+      }
+      return;
+    }
+    if (this.portalOn && up && this.connectedAt && now - this.connectedAt > 20000) this.stopPortal();   // 연결 20초 뒤 설정 Wi-Fi 끔
+    if (!up && this.online) { this.online = false; this.dirty = true; }
   }
   async tick() {
-    if (!this.power) { this.setLed(false); return; }
-    if (!this.busy) { this.busy = true; try { await this.sendLoop(); await this.pollLoop(); } finally { this.busy = false; } }
-    if (!this.wifi) this.online = false;
-    const now = this.ms();                                       // LED: 1번 반영 · 3번 실패 · 1초 간격 끊김 · 빠르게 토큰 틀림
-    if (this.blinkLeft) { if (now - this.blinkAt >= 150) { this.setLed(!this.led); this.blinkAt = now; this.blinkLeft--; } }
-    else { const want = this.authBad ? Math.floor(now / 120) % 2 === 1 : (this.online ? false : Math.floor(now / 1000) % 2 === 1); if (want !== this.led) this.setLed(want); }
-    this.draw();
+    if (!this.power) return;
+    this.holdLoop(); this.wifiLoop();
+    if (this.up() && !this.busy) {
+      this.busy = true;
+      try {
+        if (this.mode === M.PAIR) await this.pairLoop();
+        if (this.mode === M.RUN || this.mode === M.TSET) { await this.sendLoop(); await this.stateLoop(); await this.configLoop(); }
+      } finally { this.busy = false; }
+    }
+    if (this.stDirty && this.now() - this.stDirty > 2000) this.saveState();
+    this.render();
   }
-  setLed(v) { this.led = v; $('led').classList.toggle('on', v); }
-  draw() {
-    $('espq').textContent = this.power ? `와이파이 ${this.wifi ? '연결' : '끊김'} · 못 보낸 누름 ${this.q.length}개 · seq ${this.lastSeq}` : '전원 꺼짐 (못 보낸 누름은 플래시에 남음)';
-    $('wifi').textContent = this.wifi ? '와이파이 끊기' : '와이파이 다시 연결'; $('wifi').classList.toggle('x', !this.wifi);
-    $('epow').textContent = this.power ? '전원 끄기' : '전원 켜기'; $('epow').classList.toggle('x', !this.power);
+  // ---- OLED 128×64 ----
+  qr(text) {
+    let m = this.qrc.get(text);
+    if (!m && py) { m = JSON.parse(py.globals.get('bridge').qr_matrix(text)); this.qrc.set(text, m); }
+    this.qrNow = text;
+    const g = OLED.g; g.fillStyle = '#fff'; g.fillRect(0, 0, 64, 64);
+    if (!m) return;
+    const n = m.rows.length, sc = n * 2 + 4 <= 64 ? 2 : 1, o = Math.floor((64 - n * sc) / 2);
+    g.fillStyle = '#000';
+    m.rows.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === '1') g.fillRect(o + x * sc, o + y * sc, sc, sc); });
+    g.fillStyle = '#fff';
   }
-  setWifi(v) { this.wifi = v; if (!v) this.online = false; this.serial(v ? 'WiFi 연결됨' : 'WiFi 끊김'); this.draw(); }
-  setPower(v) { this.power = v; if (v) this.boot(); else this.setLed(false); this.draw(); }
+  text(x, y, a, ...more) { const g = OLED.g; g.font = '10px ui-monospace,Menlo,Consolas,monospace'; [a, ...more].forEach((t, i) => t && g.fillText(t, x, y + i * 12)); }
+  small(x, y, t) { OLED.g.font = '7px ui-monospace,Menlo,Consolas,monospace'; OLED.g.fillText(t, x, y); }
+  big(x, y, t) { OLED.g.font = 'bold 34px ui-monospace,Menlo,Consolas,monospace'; OLED.g.fillText(t, x, y); }
+  render() {
+    if (this.toastUntil && this.now() > this.toastUntil) { this.toastUntil = 0; this.toast = ''; this.dirty = true; }
+    if (!this.dirty || !OLED.g) return;
+    this.dirty = false; this.qrNow = '';
+    const g = OLED.g; g.fillStyle = '#000'; g.fillRect(0, 0, 128, 64); g.fillStyle = '#fff'; g.textBaseline = 'alphabetic';
+    if (this.power) {
+      const view = this.portalOn && (this.mode === M.PORTAL || this.mode === M.CONNECT) ? M.PORTAL : this.mode;
+      if (view === M.PORTAL) {
+        if (!this.sta) { this.qr(`WIFI:T:WPA;S:${AP_SSID};P:${this.cfg.ap};;`); this.text(68, 10, '1/3 WI-FI', 'Scan QR', 'to join', AP_SSID.slice(11)); this.small(68, 62, 'PW ' + this.cfg.ap); }
+        else { this.qr('HTTP://192.168.4.1'); this.text(68, 10, '2/3 SETUP', 'Scan QR', 'or open', '192.168.4.1'); }
+        if (this.wifiFailed) this.small(68, 54, 'WIFI FAILED');
+      } else if (view === M.CONNECT) this.text(0, 12, 'CONNECTING WI-FI', this.cfg.ssid.slice(0, 21), '', this.portalOn ? 'Setup AP is on' : '');
+      else if (view === M.PAIR) {
+        if (this.setupUrl) { this.qr(this.setupUrl.includes('/S/') ? this.setupUrl.toUpperCase() : this.setupUrl); this.text(68, 10, '3/3 STORE', 'Scan QR', 'to set up', this.helloOk ? '' : '...'); }
+        else this.text(0, 12, 'CONNECTING HUB', this.online ? '' : 'Hub not reachable', 'Check server URL', '*+# 5s = reset');
+      } else if (view === M.RUN) {
+        const s = this.st;
+        this.text(0, 9, 'FREE'); this.big(0, 48, String(Math.max(0, s.total - s.used)));
+        this.text(70, 12, 'USED ' + s.used, 'TOTAL ' + s.total, 'COMING ' + this.incoming, this.waveOn ? 'EVENT ON' : '');
+        this.text(0, 63, !this.online ? 'OFFLINE' : this.pending ? 'SENDING' : 'ONLINE');
+        if (this.toast) this.text(70, 63, this.toast);
+      } else {
+        this.text(0, 10, this.tsStep === 0 ? 'TOTAL TABLES?' : 'USED NOW?'); this.big(0, 48, this.tsBuf || '0'); this.text(0, 63, '#=OK  *=DEL/CANCEL');
+      }
+    }
+    const im = g.getImageData(0, 0, 128, 64), d = im.data;                // 단색 OLED: 글자 가장자리 흐림 없이 켜짐/꺼짐만
+    for (let i = 0; i < d.length; i += 4) { const on = d[i] > 110; d[i] = on ? 214 : 0; d[i + 1] = on ? 236 : 0; d[i + 2] = on ? 255 : 0; d[i + 3] = 255; }
+    g.putImageData(im, 0, 0);
+    drawEsp();
+  }
+}
+let OWNER_NET = 'lte';                                           // 사장님 폰의 망: lte(→ 터널 → 허브) | ap(단말 설정 Wi-Fi)
+function toLte() { OWNER_NET = 'lte'; ESP.sta = 0; ESP.dirty = true; drawOwnerNet(); }
+function drawOwnerNet() { $('onet').innerHTML = OWNER_NET === 'ap' ? `<b>${AP_SSID}</b> (단말 설정 Wi-Fi, 인터넷 없음)` : '<b>LTE</b> → 터널 → 허브'; }
+function drawEsp() {
+  if (!ESP.cfg) return;
+  const s = ESP.st, up = ESP.up();
+  $('espq').textContent = !ESP.power ? '전원 꺼짐 (설정·값은 플래시에 남음)'
+    : `${{portal: '설정 Wi-Fi 켜짐', connect: '가게 Wi-Fi 연결 중', pair: 'QR 연결 대기', run: '평소', tableset: '테이블 수 입력'}[ESP.mode]} · Wi-Fi ${up ? '연결' : '끊김'} · 허브 ${ESP.online ? '연결' : '안 닿음'} · 보낼 값 ${ESP.pending ? '있음' : '없음'} · seq ${s.seq} · ${s.used}/${s.total}`;
+  $('wifi').textContent = ESP.wifi ? '공유기 Wi-Fi 끊기' : 'Wi-Fi 다시 켜기'; $('wifi').classList.toggle('x', !ESP.wifi);
+  $('epow').textContent = ESP.power ? '전원 끄기' : '전원 켜기'; $('epow').classList.toggle('x', !ESP.power);
+}
+async function scanOled() {                                      // 사장님 폰 카메라로 OLED QR을 찍는다
+  const q = ESP.power ? ESP.qrNow : '';
+  if (!q) { caption('사장님 폰', '단말 화면에 QR이 없어요(설정이 끝난 단말은 빈자리 수를 보여 줘요)'); return false; }
+  if (q.startsWith('WIFI:')) {                                   // 설정 Wi-Fi에 붙으면 휴대폰이 설정 화면을 바로 연다(캡티브 포털)
+    OWNER_NET = 'ap'; ESP.sta = 1; ESP.dirty = true; ESP.serial('[설정 Wi-Fi] 휴대폰 연결됨');
+    FRAMES.owner.src = 'portal.html';
+  } else if (q === 'HTTP://192.168.4.1') FRAMES.owner.src = 'portal.html';
+  else if (q.includes('/S/')) {                                  // 3/3: https 공개 주소의 설정 화면(휴대폰 GPS는 https에서만)
+    toLte();
+    const code = q.split('/S/').pop();
+    try { await hubCall('owner', 'GET', '/S/' + code); } catch (e) { /* 허브가 꺼져 있으면 설정 화면이 알려 준다 */ }
+    FRAMES.owner.src = 'setup.html?code=' + encodeURIComponent(code);
+  }
+  drawOwnerNet();
+  return true;
+}
+async function press(k, ms = 140) { ESP.keyDown(k); keyLit(k, true); await sleep(ms); ESP.keyUp(k); keyLit(k, false); await sleep(160); }
+function keyLit(k, on) { document.querySelector(`.pad button[data-k="${CSS.escape(k)}"]`)?.classList.toggle('dn', on); }
+// ---------- 허브 CSV 기록 · 다른 Wi-Fi의 수신 기기(tools/receiver_example.py pull과 같은 일) ----------
+let csvBusy = false, csvLast = -1;
+async function csvRefresh() {
+  if (csvBusy || !hubOn) return; csvBusy = true;
+  try {
+    const r = await hubCall('laptop', 'GET', '/api/export/device_reports.csv', [['x-admin-token', ADMIN]]);
+    const ls = r.body.trim().split(/\r?\n/), rows = ls.length - 1;
+    $('csvn').textContent = `${rows}줄`;
+    const tail = ls.slice(1).slice(-8), fresh = csvLast < 0 ? 0 : Math.min(tail.length, Math.max(0, rows - csvLast));
+    $('csv').innerHTML = [`<div>${esc(ls[0])}</div>`, ...tail.map((l, i) => `<div class="${i >= tail.length - fresh ? 'new' : ''}">${esc(l)}</div>`)].join('');
+    $('csv').scrollTop = 1e9; csvLast = rows;
+  } catch (e) { /* 허브 꺼짐 */ } finally { csvBusy = false; }
+}
+const RCV = {s1: null, prev: {}, pulls: 0};
+async function receiverLoop() {
+  const st = $('rcvst');
+  try {
+    const r = await hubCall('recv', 'GET', '/api/export/stores.csv', [['x-admin-token', ADMIN]]);
+    if (r.status !== 200) throw new Error(r.status);
+    const [h, ...ls] = r.body.trim().split(/\r?\n/), H = h.split(',');
+    const rows = ls.map(l => { const v = l.split(','), o = {}; H.forEach((k, i) => o[k] = v[i]); return o; });
+    RCV.pulls++;
+    $('rcv').innerHTML = `<tr><th>가게</th><th>사용/전체</th><th>빈</th><th>단말</th><th>단말 본 시각</th></tr>` + rows.map(o => {
+      const key = `${o.used}/${o.total}`, chg = RCV.prev[o.store_id] && RCV.prev[o.store_id] !== key;
+      RCV.prev[o.store_id] = key;
+      if (o.store_id === STORE1) RCV.s1 = {used: +o.used, total: +o.total};
+      return `<tr class="${chg ? 'chg' : ''}"><td>${esc(o.name)}</td><td class="n">${key}</td><td class="n">${esc(o.free)}</td><td>${esc(o.device_id || '–')}</td><td class="n">${esc((o.device_seen_at || '').slice(11, 19))}</td></tr>`;
+    }).join('');
+    st.textContent = `${hhmmss()} 받음 · ${rows.length}곳`;
+  } catch (e) { st.textContent = `${hhmmss()} 허브에 닿지 않음 — 4초 뒤 다시`; }
 }
 let zoomed = null;                                   // 크게: 자리만 띄워서(프레임을 옮기면 화면이 다시 열린다)
 function zoom(ph, btn) {
@@ -391,33 +753,53 @@ function zoom(ph, btn) {
 }
 addEventListener('keydown', e => { if (e.key === 'Escape' && zoomed) zoom(...zoomed); });
 const PHONES = [1, 2, 3, 4, 5].map(i => new Phone(i));
-const ESP = new Esp32();
+const ESP = new Esp8266();
 {
   const f = $('field');
   for (const p of PHONES) f.append(p.el);
   const o = document.createElement('div'); o.className = 'dev';
-  o.innerHTML = `<h3><b>사장님 폰</b> · <span id="ownname">가게</span></h3><div class="ph"></div><div class="tiny"><span>방문 확인 · 테이블 +/−</span><button>크게</button></div>`;
+  o.innerHTML = `<h3><b>사장님 폰</b> · <span id="ownname">가게</span></h3><div class="ph"></div><div class="tiny"><span>방문 확인 · 테이블 · 단말 설정</span><button>크게</button></div>
+    <div class="scan"><button id="scan">📷 단말 OLED QR 찍기</button><button id="ownback" style="background:var(--panel);color:var(--ink);border:1px solid var(--line)">사장님 화면</button></div><div class="net" id="onet"></div>`;
   o.querySelector('.ph').append(screen('owner', 390));
   o.querySelector('.tiny button').onclick = e => zoom(o.querySelector('.ph'), e.target);
   f.append(o);
   const e = document.createElement('div'); e.className = 'dev';
-  e.innerHTML = `<h3><b>ESP32 가게 단말</b> · esp32-01 · <span id="espname"></span></h3>
-    <div class="esp"><div class="chip mono"><span>ESP32-WROOM-32</span><span>GPIO18 + · 19 − · 2 LED</span></div>
-    <div class="row"><div class="led" id="led" title="LED"></div><button class="key" id="kminus" aria-label="한 테이블 비었음">−</button><button class="key p" id="kplus" aria-label="한 테이블 찼음">+</button></div>
-    <small>손님이 앉으면 +, 나가면 −. LED 1번 반영 · 3번 실패 · 1초 간격 끊김</small>
-    <div class="sw"><button id="wifi">와이파이 끊기</button><button id="epow">전원 끄기</button></div>
+  e.innerHTML = `<h3><b>ESP8266 가게 단말</b> · <span id="espname"></span></h3>
+    <div class="esp"><div class="chip mono"><span>${DEV_ID} · ${FW}</span><span>OLED 0.96" I2C</span></div>
+    <div class="oled"><canvas id="oled" width="128" height="64" aria-label="단말 OLED 화면"></canvas></div>
+    <div class="pad" id="pad">${KEYPAD.flat().map((k, i) => k ? `<button data-k="${k}" class="${ROLE[k] ? 'hot' : ''}" title="S${i + 1}">${k}<small>${ROLE[k] || 'S' + (i + 1)}</small></button>` : `<button class="nc" disabled title="S${i + 1}: 배선 안 함">·<small>S${i + 1}</small></button>`).join('')}</div>
+    <small># 손님 들어옴 · * 나감(3초: 사용 중 0) · 0 만석 돌려보냄(3초: 테이블 수) · * + # 5초: 공장 초기화</small>
+    <div class="sw"><button id="wifi">공유기 Wi-Fi 끊기</button><button id="epow">전원 끄기</button><button id="efr" title="* 와 # 를 5초 함께 누르기">초기화(*+# 5초)</button></div>
     <small id="espq" class="mono"></small>
     <div class="serial mono" id="serial" aria-label="시리얼 모니터"></div></div>`;
   f.append(e);
-  $('kplus').onclick = () => ESP.press(1);
-  $('kminus').onclick = () => ESP.press(-1);
+  OLED.g = $('oled').getContext('2d', {willReadFrequently: true});
+  for (const b of $('pad').querySelectorAll('button[data-k]')) {
+    const k = b.dataset.k, up = () => { b.classList.remove('dn'); ESP.keyUp(k); };
+    b.onpointerdown = ev => { ev.preventDefault(); b.setPointerCapture?.(ev.pointerId); b.classList.add('dn'); ESP.keyDown(k); };
+    b.onpointerup = b.onpointercancel = up;
+    b.onkeydown = ev => { if ((ev.key === 'Enter' || ev.key === ' ') && !ev.repeat) { ev.preventDefault(); ESP.keyDown(k); b.classList.add('dn'); } };
+    b.onkeyup = ev => { if (ev.key === 'Enter' || ev.key === ' ') up(); };
+  }
   $('wifi').onclick = () => ESP.setWifi(!ESP.wifi);
   $('epow').onclick = () => ESP.setPower(!ESP.power);
+  $('efr').onclick = async () => { $('efr').disabled = true; ESP.keyDown('*'); ESP.keyDown('#'); keyLit('*', true); keyLit('#', true); await sleep(5200); ESP.keyUp('*'); ESP.keyUp('#'); keyLit('*', false); keyLit('#', false); $('efr').disabled = false; };
+  $('scan').onclick = () => scanOled();
+  $('ownback').onclick = () => { toLte(); openOwner(STORE1).catch(() => {}); };
+  drawOwnerNet();
   const mon = $('mon');
-  mon.append(frame('kiosk'));
-  new ResizeObserver(() => { FRAMES.kiosk.style.transform = `scale(${mon.clientWidth / 1440})`; }).observe(mon);
+  mon.append(frame('kiosk'), frame('kmap'));
+  FRAMES.kmap.style.visibility = 'hidden';
+  new ResizeObserver(() => { for (const k of ['kiosk', 'kmap']) FRAMES[k].style.transform = `scale(${mon.clientWidth / 1440})`; }).observe(mon);
+  $('tboard').onclick = () => showMon('board'); $('tmap').onclick = () => showMon('map');
 }
 
+function showMon(w) {                                          // 모니터: 상황판 ↔ 추천 지역 지도(/map)
+  const map = w === 'map';
+  FRAMES.kiosk.style.visibility = map ? 'hidden' : ''; FRAMES.kmap.style.visibility = map ? '' : 'hidden';
+  $('tboard').classList.toggle('on', !map); $('tmap').classList.toggle('on', map);
+  $('monname').textContent = map ? '추천 지역 지도 · 단말 위치(GPS)' : '상황판 · 운영자 콘솔';
+}
 // ---------- 허브 켜기 · 끄기 ----------
 function stage(i, sub = '') {
   [...$('stages').children].forEach((li, k) => li.className = k < i ? 'ok' : k === i ? 'on' : '');
@@ -477,12 +859,10 @@ async function seed() {
   const pick = spreadPick(st.stores, 900, 5, 30);
   for (const s of pick) {
     const r = await admin('POST', `/api/admin/stores/${s.id}/register`, {total: 10, used: 7, open_from: '00:00', open_to: '23:59'});
-    OWN[s.id] = {name: s.name, dist: s.dist, token: r.owner_url.split('/').pop()};
+    OWN[s.id] = {name: s.name, dist: s.dist, lat: s.lat, lon: s.lon, token: r.owner_url.split('/').pop()};
   }
   STORE1 = pick[0].id;
-  await admin('POST', '/api/admin/devices', {device_id: 'esp32-01', store_id: STORE1, token: DEV_TOKEN});
   await admin('POST', '/api/admin/replay', {start: REPLAY, speed: 1});
-  $('espname').textContent = OWN[STORE1].name;
 }
 async function power() {
   const btn = $('power'); btn.disabled = true;
@@ -490,40 +870,70 @@ async function power() {
     hubOn = false; dropStreams();
     await PI.shutdown();
     btn.textContent = '전원 꽂기'; btn.classList.add('off');
-    caption('허브', '전원을 뽑았어요. 화면에는 연결 끊김이 뜨고, 단말은 누름을 플래시에 쌓아 둡니다. 다시 꽂으면 같은 DB로 켜져요.');
+    caption('허브', '전원을 뽑았어요. 화면에는 연결 끊김이 뜨고, 단말은 마지막 값을 들고 2초→30초 간격으로 다시 보내요. 다시 꽂으면 같은 DB로 켜져요.');
   } else {
     btn.textContent = '켜는 중…';
     await startHub();
     await admin('POST', '/api/admin/replay', {start: REPLAY, speed: 1});
     btn.textContent = '전원 뽑기'; btn.classList.remove('off');
-    caption('허브', '다시 켰어요. 지급 원장·등록 가게·단말은 DB에 그대로 남아 있어요(PRD T13).');
+    caption('허브', '다시 켰어요. 지급 원장·등록 가게·단말·CSV 파일은 그대로 남아 있어요(PRD T13). 단말은 다음 재시도 때 마지막 값 한 줄을 보내요.');
   }
   btn.disabled = false; drawPi();
 }
 function drawPi() {
-  for (const id of ['pidot', 'd1', 'd3']) $(id).className = 'dot ' + (hubOn ? 'on' : 'off');
+  for (const id of ['pidot', 'd1', 'd3', 'd4']) $(id).className = 'dot ' + (hubOn ? 'on' : 'off');
   $('d2').className = 'dot ' + (hubOn ? 'on' : 'off');
   if (!hubOn || !PI) { $('st').innerHTML = '<div style="grid-column:1/-1"><span>상태</span><b>꺼짐</b></div>'; return; }
   const s = JSON.parse(PI.stats());
   const t = [['등록 가게', s.stores_registered + '곳'], ['회차', s.waves], ['추천', s.offers], ['지급', s.ledger + '건'], ['지급액', won(s.paid)], ['요청', nReq.toLocaleString()],
-    ['허브 처리 평균', nReq ? (sumMs / nReq).toFixed(1) + 'ms' : '–'], ['이벤트', s.events], ['녹화 인구', s.population + '건']];
+    ['허브 처리 평균', nReq ? (sumMs / nReq).toFixed(1) + 'ms' : '–'], ['이벤트', s.events], ['녹화 인구', s.population + '건'],
+    ['연결 단말', s.devices], ['연결 대기', s.pending], ['CSV 줄', s.reports]];
   $('st').innerHTML = t.map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('');
   PHONES.forEach(p => { $(p.dev + 's').textContent = p.status(); });
 }
 
-// ---------- S2 자동 시연 ----------
+// ---------- 자동 시연: 단말 설치 7단계 + S2 7단계 + 테이블 수 다시 넣기 ----------
 let running = false, stop = false;
 function caption(n, t) { $('capn').textContent = n; $('capt').textContent = t; }
+const ownerSees = (sel, re, timeout = 20000) => until(() => { try { return re.test(FRAMES.owner.contentDocument.querySelector(sel)?.textContent || ''); } catch (e) { return false; } }, timeout, '사장님 폰 화면');
+async function keys(ks, gap = 350) { for (const k of ks) { await press(k); await sleep(gap); } }
+async function hold(k, ms) { ESP.keyDown(k); keyLit(k, true); await sleep(ms); ESP.keyUp(k); keyLit(k, false); await sleep(200); }
+const sent = () => until(() => ESP.mode === M.RUN && !ESP.pending, 45000, '단말 보고');
 const STEPS = [
-  ['운영자가 상황판 콘솔에서 "S2 시연 설정"을 눌러요 (출구 DDP 하나, 퇴장 5,000명)', async () => { await tap('kiosk', 'button', 'S2 시연 설정', null, 15000, true); await sleep(900); }],
-  ['"회차 종료 → 배분": 퇴장 인파를 골목 가게의 빈 테이블만큼 나눠요', async () => {
+  ['[단말 설치] 새 ESP8266 단말을 켜면 설정용 Wi-Fi를 열고 OLED에 Wi-Fi QR(1/3)을 띄워요. 사장님 폰으로 찍어 그 Wi-Fi에 붙어요', async () => {
+    await until(() => ESP.qrNow.startsWith('WIFI:'), 8000, '단말 Wi-Fi QR'); await sleep(1500);
+    await scanOled(); await ownerSees('h1', /가게 단말/, 15000); await sleep(1500); }],
+  ['[단말 설치] 단말의 설정 화면(192.168.4.1)에서 가게 Wi-Fi와 비밀번호를 넣어요. 허브 주소는 파이 고정 IP가 미리 채워져 있어요', async () => {
+    await tap('owner', '#pw', null, 'store-pass-2026'); await sleep(700);
+    await tap('owner', '#save'); await until(() => ESP.mode === M.PAIR || ESP.mode === M.RUN, 15000, '가게 Wi-Fi 연결'); await sleep(800); }],
+  ['[단말 설치] 단말이 허브에 인사(POST /api/device/hello) → 허브가 연결 코드를 주고, 단말이 https 설정 주소 QR(3/3)을 띄워요', async () => {
+    await until(() => ESP.setupUrl && ESP.qrNow.includes('/S/'), 20000, '설정 QR'); await sleep(2000); }],
+  ['[단말 설치] 3/3 QR을 찍으면 허브의 설정 화면이 열려요. 이 폰으로 사장님 화면을 연 적이 있어 가게 코드가 자동으로 채워져요', async () => {
+    await scanOled(); await ownerSees('.sec.on h1', /가게 코드/, 20000); await sleep(800);
+    try { if (!FRAMES.owner.contentDocument.getElementById('sc').value) await tap('owner', '#sc', null, OWN[STORE1].token); } catch (e) { /* 다른 출처 */ }
+    await sleep(900); await tap('owner', 'button', '가게 확인'); await ownerSees('#sinfo', /\S/); await sleep(1200);
+    await tap('owner', '#next2'); }],
+  ['[단말 설치] 가게 안에서 휴대폰 GPS로 단말 위치를 잡아요(https라서 위치를 줘요). 핀은 끌어서 고칠 수 있어요', async () => {
+    await ownerSees('#pos', /휴대폰 위치/, 20000); await sleep(1800);
+    await tap('owner', 'button', '이 위치로 다음'); await sleep(900); }],
+  ['[단말 설치] 테이블 수(전체 10 · 사용 중 7)를 넣고 완료 → 단말이 3초마다 확인하다 토큰을 받아 가요(PAIRED, CSV "paired" 보고)', async () => {
+    await tap('owner', '#finbtn'); await until(() => ESP.mode === M.RUN, 20000, '단말 연결'); await sent();
+    await ownerSees('#t5', /받았어요/, 15000); showMon('map'); await sleep(3500); }],
+  ['[단말 설치] 손님이 들어와 사장님이 # 를 눌러요 → CSV 한 줄이 허브 파일에 쌓이고, 상황판·지도·다른 Wi-Fi의 수신 기기가 같은 값을 받아요', async () => {
+    showMon('board'); await press('#'); await sent(); await until(() => RCV.s1 && RCV.s1.used === ESP.st.used && RCV.s1.total === ESP.st.total, 15000, '수신 기기 반영'); await sleep(2200);
+    await openOwner(STORE1); }],
+  ['[S2] 운영자가 상황판 콘솔에서 "S2 시연 설정"을 눌러요 (출구 DDP 하나, 퇴장 5,000명). 가게 값은 S2 조건(전체 10 · 사용 중 7)으로 되돌려요', async () => {
+    await admin('POST', '/api/admin/reset'); await admin('POST', `/api/admin/stores/${STORE1}/tables`, {total: 10, used: 7});
+    ESP.lastState = 0; await until(() => ESP.st.used === 7 && ESP.st.total === 10 && !ESP.pending, 20000, '단말 값 맞추기');
+    await tap('kiosk', 'button', 'S2 시연 설정', null, 15000, true); await sleep(900); }],
+  ['[S2] "회차 종료 → 배분": 퇴장 인파를 골목 가게의 빈 테이블만큼 나눠요', async () => {
     const w0 = WAVES; await tap('kiosk', 'button.go', null, null, 15000, true);
     await until(() => WAVES > w0, 15000, '배분 결과'); await sleep(1500); }],
-  ['손님 5명이 동시에 DDP 출구 QR을 찍어요 (LTE → 터널 → 허브)', async () => { PHONES.forEach(p => p.scan()); await until(() => PHONES.every(p => p.offer), 25000, '추천'); await sleep(1800); }],
-  ['1순위가 다섯 명 모두 다른 가게로 갈려요. 각자 첫 가게를 고르면 6자리 방문 코드가 나와요', async () => {
+  ['[S2] 손님 5명이 동시에 DDP 출구 QR을 찍어요 (LTE → 터널 → 허브)', async () => { PHONES.forEach(p => p.scan()); await until(() => PHONES.every(p => p.offer), 25000, '추천'); showMon('map'); await sleep(3000); showMon('board'); }],
+  ['[S2] 1순위가 다섯 명 모두 다른 가게로 갈려요. 각자 첫 가게를 고르면 6자리 방문 코드가 나와요', async () => {
     for (const p of PHONES) { await tap(p.dev, '.card.first .btn'); await sleep(350); }
     await until(() => PHONES.every(p => p.code), 20000, '방문 코드'); await sleep(1500); }],
-  ['가게에 도착: 사장님이 손님 폰의 코드를 넣고 "자리 안내 완료" → 모의화폐 보상 지급', async () => {
+  ['[S2] 가게에 도착: 사장님이 손님 폰의 코드를 넣고 "자리 안내 완료" → 모의화폐 보상 지급', async () => {
     for (const p of PHONES) {
       await openOwner(p.store); await sleep(400);
       await tap('owner', '#code', null, p.code); await sleep(300);
@@ -531,31 +941,39 @@ const STEPS = [
       await until(() => p.paid != null, 15000, '지급 확인'); await sleep(700);
     }
     await openOwner(STORE1); }],
-  ['가게 단말: 손님 한 팀이 나가서 사장님이 − 버튼을 눌러요 (1초 안에 상황판 반영, LED 1번)', async () => {
-    ESP.press(-1); await until(() => !ESP.q.length, 12000, '단말 반영'); await sleep(1500); }],
-  ['와이파이가 끊긴 동안 누른 3번은 단말에 쌓였다가, 다시 연결되면 빠짐없이·중복 없이 반영돼요 (PRD T9)', async () => {
-    ESP.setWifi(false); for (const d of [1, 1, -1]) { await sleep(700); ESP.press(d); }
-    await sleep(2500); ESP.setWifi(true); await until(() => !ESP.q.length, 30000, '밀린 누름 반영'); await sleep(1200); }],
+  ['[S2] 손님 한 팀이 나가서 사장님이 단말의 * 를 눌러요 → CSV 보고, 1초 안에 상황판 반영', async () => {
+    await press('*'); await sent(); await sleep(1500); }],
+  ['[S2] 가게 Wi-Fi가 끊긴 동안 # # * 를 눌러도 단말이 값을 들고 있다가, 다시 연결되면 마지막 값 한 줄로 반영돼요(중복 없음)', async () => {
+    ESP.setWifi(false); await sleep(800); await keys(['#', '#', '*'], 700);
+    await sleep(2200); ESP.setWifi(true); await sent(); await sleep(1500); }],
+  ['[마무리] 0 을 3초 누르면 테이블 수 다시 넣기: 전체 12 → # → 사용 중 → # (CSV "set" 보고)', async () => {
+    await hold('0', 3300); await until(() => ESP.mode === M.TSET, 3000, '테이블 수 화면');
+    await keys(['*', '*', '1', '2'], 450); await press('#'); await sleep(900); await press('#');
+    await sent(); await sleep(1800); }],
 ];
 async function resetAll() {
   await admin('POST', '/api/admin/reset');
+  await admin('POST', `/api/admin/stores/${STORE1}/tables`, {total: 10, used: 7});
   PHONES.forEach(p => p.reset());
-  await openOwner(STORE1);
+  if (!ESP.power) ESP.setPower(true);
+  if (!ESP.wifi) ESP.setWifi(true);
+  ESP.factoryReset();                                          // 새 단말을 처음 설치하는 장면부터
+  await openOwner(STORE1); toLte(); showMon('board');
 }
 async function play() {
   if (running) { stop = true; return; }
   running = true; stop = false; $('play').textContent = '■ 멈춤'; $('again').disabled = true;
   try {
-    caption('준비', '시연 상태를 처음으로 되돌리는 중…'); await resetAll();
+    caption('준비', '시연 상태를 처음으로 되돌리는 중…'); await resetAll(); await sleep(1200);
     for (let i = 0; i < STEPS.length; i++) { caption(`${i + 1}/${STEPS.length + 1}`, STEPS[i][0]); await STEPS[i][1](); }
     const s = await admin('GET', '/api/board/state?area=ddp'), k = s.kpi || {};
     const firsts = new Set(PHONES.map(p => p.offer?.stores?.[0]?.store_id)).size;
-    caption(`${STEPS.length + 1}/${STEPS.length + 1}`, `끝 · 배정 ${s.wave.alloc.reduce((a, x) => a + x.planned, 0)}팀/${new Set(s.wave.alloc.map(x => x.store_id)).size}곳 · 1순위 ${firsts}명 모두 다름 · 지급 ${k.visits}건 ${won(k.reward_paid)} · 보상 1원당 증분 매출 ${k.sales_per_won?.toFixed(2)}원 · 되찾은 팀 ${k.recovered_teams?.toFixed(1)}팀 (둘 다 모델 추정)`);
+    caption(`${STEPS.length + 1}/${STEPS.length + 1}`, `끝 · 단말 CSV ${JSON.parse(PI.stats()).reports}줄 · 배정 ${s.wave.alloc.reduce((a, x) => a + x.planned, 0)}팀/${new Set(s.wave.alloc.map(x => x.store_id)).size}곳 · 1순위 ${firsts}명 모두 다름 · 지급 ${k.visits}건 ${won(k.reward_paid)} · 보상 1원당 증분 매출 ${k.sales_per_won?.toFixed(2)}원 · 되찾은 팀 ${k.recovered_teams?.toFixed(1)}팀 (둘 다 모델 추정)`);
   } catch (e) { caption('멈춤', e.message === '멈춤' ? '멈췄어요. ▶를 누르면 처음부터 다시 해요.' : '멈춤: ' + e.message); }
-  running = stop = false; $('play').textContent = '▶ S2 자동 시연'; $('again').disabled = false;
+  running = stop = false; $('play').textContent = '▶ 자동 시연'; $('again').disabled = false;
 }
 $('play').onclick = play;
-$('again').onclick = async () => { $('again').disabled = true; try { await resetAll(); caption('준비', '처음 상태로 되돌렸어요. 직접 눌러 보거나 ▶ S2 자동 시연을 누르세요.'); } catch (e) { caption('오류', e.message); } $('again').disabled = false; };
+$('again').onclick = async () => { $('again').disabled = true; try { await resetAll(); caption('준비', '처음 상태로 되돌렸어요(단말은 새 단말처럼 설정 Wi-Fi부터). 직접 눌러 보거나 ▶ 자동 시연을 누르세요.'); } catch (e) { caption('오류', e.message); } $('again').disabled = false; };
 $('power').onclick = power;
 $('wide').onclick = () => { const w = $('main').classList.toggle('wide'); $('wide').textContent = w ? '상황판 작게' : '상황판 크게'; };
 
@@ -580,12 +998,14 @@ $('wide').onclick = () => { const w = $('main').classList.toggle('wide'); $('wid
     stage(4, sec());
     await seed();
     FRAMES.kiosk.src = `board.html?area=ddp&k=${ADMIN}`;
+    FRAMES.kmap.src = 'map.html?area=ddp&origin=ddp';
     await openOwner(STORE1);
     ESP.boot(); setInterval(() => ESP.tick(), 20);
+    csvRefresh(); receiverLoop(); setInterval(receiverLoop, 4000);
     stage(5, sec());
     clearTimeout(dog); $('boot').remove();
     $('play').disabled = $('again').disabled = $('power').disabled = false;
-    caption('준비', `허브가 켜졌어요(${sec()}). ▶ S2 자동 시연을 누르거나, 콘솔·손님 폰·단말 버튼을 직접 눌러 보세요.`);
+    caption('준비', `허브가 켜졌어요(${sec()}). ▶ 자동 시연(단말 설치 → S2)을 누르거나, 사장님 폰으로 단말 OLED QR을 찍어 직접 설치해 보세요.`);
     setInterval(drawPi, 1500); drawPi();
   } catch (e) {
     $('bootsub').innerHTML = `<span class="bad">부팅 실패: ${esc(e.message || e)}</span> · 새로고침하면 다시 시도해요`;
