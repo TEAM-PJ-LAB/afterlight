@@ -163,7 +163,7 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
                                    (s['id'],)).fetchone()[0]
         visits = hub.con.execute("SELECT COUNT(*) FROM offers WHERE chosen_store=? AND status='visited'",
                                  (s['id'],)).fetchone()[0]
-        return {'store_id': s['id'], 'name': s['display_name'] or a.names[a.index[s['id']]], 'area': s['area'],
+        return {'store_id': s['id'], 'name': s['display_name'] or a.name_of(s['id']), 'area': s['area'],
                 'total': s['total_tables'], 'used': s['used_tables'], 'open_from': s['open_from'],
                 'open_to': s['open_to'], 'incoming': incoming, 'visits': visits}
 
@@ -194,7 +194,7 @@ def create_app(cfg: Settings | None = None, hub: Hub | None = None) -> FastAPI:
         o = next(iter(a.origins))
         rows = {r['id']: r for r in hub.con.execute('SELECT * FROM stores WHERE area=? AND total_tables IS NOT NULL',
                                                     (area,))}
-        idx = [i for i, n in enumerate(a.names) if q in n] if q else [a.index[s] for s in rows]
+        idx = [i for i, n in enumerate(a.names) if q in n] if q else [a.index[s] for s in rows if s in a.index]
         idx = sorted(idx, key=lambda i: a.dist[o][i])[:limit]
         return [{'id': a.ids[i], 'name': a.names[i], 'dist': round(float(a.dist[o][i])),
                  'tables_est': int(a.tables_est[i]),

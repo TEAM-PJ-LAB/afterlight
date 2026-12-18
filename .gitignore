@@ -12,3 +12,8 @@ firmware/esp32_terminal/config.h
 data/osm/
 data/night_open.json.tmp
 data/walk.json.tmp
+data/inbox/*
+!data/inbox/.keep
+data/backup/
+data/.load_*/
+data/clock_offset.json

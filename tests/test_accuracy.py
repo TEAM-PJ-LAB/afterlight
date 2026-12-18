@@ -154,10 +154,10 @@ def _check_books(hub, wid, planned):
 def _check_kpis(hub, wid):
     k = hub.kpis('ddp')
     w = hub.con.execute('SELECT * FROM waves WHERE id=?', (wid,)).fetchone()
-    g, ticket = hub.cfg.group, hub.cfg.ticket
-    # PRD 지표 정의: (이탈팀_안내없음 − 이탈팀_AFTERLIGHT) × g × 17,336 ÷ 계획 보상비
-    want = (w['loss_none'] - w['loss_with']) * g * ticket / w['planned_cost'] if w['planned_cost'] else None
-    assert ticket == 34671 / 2          # PRD: DDP 21~24시 외식 건당 34,671원 ÷ 2명(표에는 반올림해 17,336)
+    ticket = hub.cfg.ticket_team
+    # 지표 정의: (이탈팀_안내없음 − 이탈팀_AFTERLIGHT) × 팀(결제 1건)당 매출 ÷ 계획 보상비 (PRD_CHANGES 19)
+    want = (w['loss_none'] - w['loss_with']) * ticket / w['planned_cost'] if w['planned_cost'] else None
+    assert ticket == 34671              # DDP 21~24시 외식 건당 34,671원(g = 2이면 PRD의 g × 17,335.5와 같은 값)
     assert k['sales_per_won'] == pytest.approx(want) if want is not None else k['sales_per_won'] is None
     rows = hub.con.execute("SELECT * FROM offers WHERE wave_id=? AND status!='empty'", (wid,)).fetchall()
     vis = sum(1 for o in rows if o['status'] == 'visited')

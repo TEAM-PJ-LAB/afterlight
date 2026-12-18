@@ -12,7 +12,7 @@
 | `afterlight/` | 허브 프로그램: 배분 엔진, API·원장·SSE, 수집기, 웹 화면 3개(시민·사장님·상황판) |
 | `firmware/esp32_terminal/` | ESP32 가게 단말(+/− 버튼, LED) |
 | `deploy/` | 라즈베리파이 설치 스크립트, systemd 서비스, 키오스크, 터널 설정 |
-| `tools/` | 가게 목록 만들기, 시연 가게 등록, 부하 테스트(T6), sim2 대조(T1) |
+| `tools/` | 받은 데이터 한 번에 넣기(load_data), 가게 목록 만들기, 시연 가게 등록, 부하 테스트(T6), sim2 대조(T1) |
 | `tests/` | 자동 테스트 T1~T5, T7 |
 | `data/` | 가게 목록(stores.json, areas.json), 인허가 원본(raw/), 수집 원본(rec/) |
 
@@ -31,25 +31,21 @@ uvicorn afterlight.api:app --host 0.0.0.0 --port 8000
 
 ## 데이터를 받으면
 
-형식이 예상과 달라도 읽힌다(인코딩, 열 이름, 좌표계, 시각 표기, 장소 이름 띄어쓰기, json·jsonl·xml·csv·gz·zip). 읽지 못하면 이유를 출력하고 기존 데이터는 건드리지 않는다.
+받은 파일을 이름·형식 그대로 `data/inbox/`에 넣고(폴더·zip째로 넣어도 된다) 두 줄이면 된다.
 
 ```bash
-# 1. 성동구 인허가: data/raw/에 넣는다(이름에 '성동구'가 있거나, 서울 전체 파일이면 주소로 거른다)
-python tools/prep_stores.py                    # [seongsu] 반경 안 가게 N곳이 나오면 성공
-#    좌표계 판별이 틀리면: --crs 성동구=EPSG:5181. 행사장 좌표를 알면 config/areas.json seongsu.center에 [경도, 위도]
-
-# 2. 실시간 인구 녹화분(정우진 수집기): 먼저 시험으로 읽어 보고 넣는다
-python -m afterlight.collector import 받은폴더 --dry
-python -m afterlight.collector import 받은폴더
-#    '설정에 없는 장소'가 나오면 config/areas.json "_place_alias"에 {"받은 이름": "설정 이름"} 추가 후 다시 import
-
-# 3. 점검: 가게 수, 장소별 인구 기간·빈 구간, 퇴장 인원 제안, DB 복사본에서 시험 회차까지
-python tools/check_data.py                     # ✗가 없으면 준비됨
-python tools/check_data.py --area seongsu --people 3000
-
-# 4. 퇴장 인원 제안이 녹화분에서 얼마나 맞았는지(서울시 예측 오차, 제안 인원 오차 ±N명)
-python tools/backtest.py --hours 21-24
+python tools/load_data.py            # 1. 시험: 무슨 파일인지 가려 읽고 점검까지. 실제 데이터는 그대로
+python tools/load_data.py --apply    # 2. 반영: 지금 데이터를 data/backup/<시각>/에 보관한 뒤 바꾼다
+python tools/load_data.py --restore  #    되돌리기(마지막 보관본)
 ```
+
+- 종류는 내용으로 가린다: 음식점 인허가(관리번호 열) → 가게 목록·도보 거리, 실시간 인구 녹화(json·jsonl·xml·AREA_NM 열) → DB에 더함, 상권 추정매출(21~24시 매출 열) → 밤 영업 비율. 인허가 파일이 어느 구 것인지는 주소로 정하고, 같은 구 예전 파일은 보관함으로 옮긴다.
+- 임시 폴더에서 다 만들고 `check_data.py`로 점검한 뒤에만 반영한다. 점검에 ✗가 있으면 반영하지 않는다(알고 넘어가려면 `--apply --force`). 등록한 참여 가게가 새 가게 목록에서 빠지면 ✗로 알려 준다.
+- 가게 목록이 바뀌었으면 반영 뒤 허브 서버를 다시 켠다(인구 녹화만이면 그대로).
+- 좌표계 판별이 틀리면 `--crs 성동구=EPSG:5181`. 성수 행사장 좌표를 알면 `config/areas.json` seongsu.center에 [경도, 위도]. '설정에 없는 장소'가 나오면 `config/areas.json` `"_place_alias"`에 `{"받은 이름": "설정 이름"}`.
+- 새 가게의 실제 도보 거리는 노트북에 `pip install osmnx`가 있을 때 계산한다(없으면 직선 × 1.3).
+
+개별 도구(`prep_stores.py`, `python -m afterlight.collector import`, `night_open.py`, `walk_dist.py`, `check_data.py`, `backtest.py --hours 21-24`)도 그대로 쓸 수 있다.
 
 `check_data.py`의 시험 회차에서 "보상은 켜지는데 추천할 가게가 없다"가 나오면, 시민 화면에 가게가 안 뜬다. 가게가 적은 지역에서는 안내를 따르지 않는 손님 몫(예약)이 빈 테이블을 다 차지하기 때문이다. 퇴장 인원을 바꾸거나 시연 가게를 더 등록해 ✓가 될 때까지 맞춘다.
 

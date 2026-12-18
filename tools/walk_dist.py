@@ -105,10 +105,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--area', action='append')
     ap.add_argument('--refresh', action='store_true', help='도로망을 다시 내려받는다')
+    ap.add_argument('--data', default=DATA, help='areas.json·stores.json을 읽고 walk.json을 쓸 폴더(기본 data/). 도로망 보관은 늘 data/osm')
     args = ap.parse_args(argv)
-    areas = json.load(open(os.path.join(DATA, 'areas.json'), encoding='utf-8'))
-    stores = json.load(open(os.path.join(DATA, 'stores.json'), encoding='utf-8'))
-    path = os.path.join(DATA, 'walk.json')
+    areas = json.load(open(os.path.join(args.data, 'areas.json'), encoding='utf-8'))
+    stores = json.load(open(os.path.join(args.data, 'stores.json'), encoding='utf-8'))
+    path = os.path.join(args.data, 'walk.json')
     walk = json.load(open(path, encoding='utf-8')) if os.path.exists(path) else {}
     for k, a in areas.items():
         if args.area and k not in args.area:

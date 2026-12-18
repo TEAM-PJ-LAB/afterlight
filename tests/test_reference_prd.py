@@ -73,6 +73,8 @@ def reference_wave(area_key, origin, people, prm, rows, now):
             else:
                 fr = math.floor(sz * (1 - 0.6))
             pt = bool(r['participating']) and hhmm_open(r['open_from'], r['open_to'], now)
+            if not hhmm_open(r['open_from'], r['open_to'], now):
+                fr = 0                                 # PRD_CHANGES 16: 등록한 영업시간 밖이면 빈 테이블 0
         else:
             sz, fr, pt = est_tables, math.floor(est_tables * (1 - 0.6) + 1e-9), False
         size.append(sz); free.append(fr); part.append(pt)
@@ -119,7 +121,8 @@ def reference_wave(area_key, origin, people, prm, rows, now):
     else:
         loss_with = loss_none
     planned_cost = sum(pl * c for pl, c in zip(plan, cost))
-    spw = ((loss_none - loss_with) * prm['group'] * 34671 / 2 / planned_cost) if planned_cost else None
+    # PRD 원문은 g × 34,671/2. 원자료가 결제 1건당이라 팀당 34,671원으로 쓴다(PRD_CHANGES 19, g = 2이면 같은 값)
+    spw = ((loss_none - loss_with) * 34671 / planned_cost) if planned_cost else None
     return {'ids': ids, 'plan': plan, 'cost': cost, 'dist': dist, 'loss_none': loss_none, 'loss_with': loss_with,
             'on': on, 'unmet': unmet, 'planned_cost': planned_cost, 'spw': spw, 'D': D, 'C': C}
 

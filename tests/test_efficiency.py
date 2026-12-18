@@ -90,7 +90,7 @@ def test_e4_hub_effective_wave(hub, clock):
     assert w['planned_cost'] == pytest.approx(sum(x['planned'] * x['reward'] for x in w['alloc']))
     hub.set_params({'alloc_mode': 'prd'})
     w0 = hub.start_wave('ddp', people=3000)
-    net = lambda x: (x['loss_none'] - x['loss_with']) * hub.cfg.group * hub.cfg.ticket - 1.1 * x['planned_cost']
+    net = lambda x: (x['loss_none'] - x['loss_with']) * hub.cfg.ticket_team - 1.1 * x['planned_cost']
     assert net(w) >= net(w0) - 1e-6
     # 효과 기준 회차도 추천·선택·방문이 그대로 돈다
     hub.set_params({'alloc_mode': 'effective'})

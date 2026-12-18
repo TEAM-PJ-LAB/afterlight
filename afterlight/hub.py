@@ -103,6 +103,11 @@ class Area:
     places: list
     event_place: str
     index: dict              # 가게 id → 배열 위치
+
+    def name_of(self, sid: str) -> str:
+        """가게 원본 이름. 가게 목록을 바꿔 목록에서 빠진 등록 가게면 id를 그대로 보인다."""
+        i = self.index.get(sid)
+        return self.names[i] if i is not None else sid
     vkey: np.ndarray         # 가상 참여 선정용 고정 값(가게 id SHA-256 → 0~1)
     night_q: np.ndarray = None   # 밤에도 영업 중일 비율(업태별, tools/night_open.py). 없으면 1
 
@@ -111,7 +116,7 @@ class Hub:
     def __init__(self, cfg: Settings, clock=time.time):
         self.cfg, self._raw_clock = cfg, clock
         self.clock_offset = self._load_clock_offset()
-        self.now = lambda: self._raw_clock() + self.clock_offset
+        self.now = self._now
         self.defaults = {k: getattr(cfg, k) for k in (*PARAMS, 'reward_mode', 'loss_model', 'alloc_mode')}
         self._load_params()
         self.min_clock = datetime.strptime(cfg.min_clock, '%Y-%m-%d %H:%M').replace(tzinfo=KST).timestamp()
@@ -287,8 +292,25 @@ class Hub:
         except (OSError, ValueError, KeyError, TypeError):
             return 0.0
 
+    def _now(self) -> float:
+        # 이중 보정 방지(_load_clock_offset와 같은 규칙)를 시작 때만이 아니라 늘 지킨다: 운영자가 보정한 뒤
+        # 인터넷이 붙어 NTP가 시스템 시계를 맞추면, 보정값은 맞추기 전 시계 기준이라 더하면 그만큼 틀린다.
+        # 보정값이 없으면(평소) 아무것도 확인하지 않는다.
+        if self.clock_offset and self._ntp_synced():
+            self._drop_clock_offset()
+        return self._raw_clock() + self.clock_offset
+
+    def _drop_clock_offset(self) -> None:
+        self.clock_offset = 0.0
+        try:                                   # 다음에 NTP 없이 켜질 때 지난 보정값을 다시 쓰지 않게 지운다
+            os.remove(self._offset_path())
+        except OSError:
+            pass
+
     def set_clock(self, epoch: float) -> dict:
         """운영자 폰·노트북의 지금 시각(epoch 초)으로 허브 시계를 맞춘다. 인터넷이 없어 NTP가 안 될 때만 쓴다."""
+        if self._ntp_synced():
+            raise HubError(409, 'clock_synced', '허브 시계가 이미 인터넷 시각(NTP)으로 맞아 있어 보정하지 않음')
         try:
             epoch = float(epoch)
         except (TypeError, ValueError):
@@ -334,7 +356,8 @@ class Hub:
     def _store_rows(self, area: Area) -> dict:
         rows = self.con.execute('SELECT * FROM stores WHERE area=? AND (participating=1 OR total_tables IS NOT NULL)',
                                 (area.key,)).fetchall()
-        return {r['id']: r for r in rows}
+        # 가게 목록(stores.json)을 새 데이터로 바꿔 목록에서 빠진 등록 가게는 건너뛴다(없으면 회차·추천 전체가 멈춘다)
+        return {r['id']: r for r in rows if r['id'] in area.index}
 
     def capacity(self, area: Area):
         """(size, free, part, fresh). 사장님 입력이 유효하면 그 값, 아니면 면적 추정."""
@@ -354,7 +377,12 @@ class Hub:
                     fresh[i] = True
                 else:
                     free[i] = int(math.floor(r['total_tables'] * (1 - self.cfg.occ)))
-            part[i] = bool(r['participating']) and bool(r['total_tables']) and _open_now(r['open_from'], r['open_to'], now)
+            is_open = _open_now(r['open_from'], r['open_to'], now)
+            if r['total_tables'] and not is_open:
+                # 사장님이 등록한 오늘 영업시간 밖 = 지금 받을 수 있는 자리가 없다(사장님 입력 그대로, 추정 아님).
+                # 손님이 가게를 고르는 방식(자연 선택)은 그대로 두고 빈 테이블 값만 바로잡는다. PRD_CHANGES 16
+                free[i] = 0
+            part[i] = bool(r['participating']) and bool(r['total_tables']) and is_open
         if self.cfg.virtual_part > 0:
             reg = np.zeros(len(size), bool)
             for sid in self._store_rows(area):
@@ -421,7 +449,7 @@ class Hub:
     def _emit_tables(self, store_id: str) -> dict:
         r = self.con.execute('SELECT * FROM stores WHERE id=?', (store_id,)).fetchone()
         a = self.areas[r['area']]
-        st = {'store_id': store_id, 'name': r['display_name'] or a.names[a.index[store_id]],
+        st = {'store_id': store_id, 'name': r['display_name'] or a.name_of(store_id),
               'total': r['total_tables'], 'used': r['used_tables'],
               'free': (r['total_tables'] or 0) - (r['used_tables'] or 0), 'applied_at': self.now()}
         self.emit('tables', r['area'], st)
@@ -474,7 +502,7 @@ class Hub:
                                     (r['id'],)).fetchone()[0]
         w = self.current_wave(a.key)
         self.con.execute('UPDATE devices SET seen_at=? WHERE id=?', (self.now(), device_id))
-        return {'store': r['display_name'] or a.names[a.index[r['id']]], 'total': r['total_tables'],
+        return {'store': r['display_name'] or a.name_of(r['id']), 'total': r['total_tables'],
                 'used': r['used_tables'], 'incoming': incoming, 'wave_on': bool(w and w['reward_on'])}
 
     # ---------- 수요 ----------
@@ -593,6 +621,12 @@ class Hub:
             with self.tx():
                 self.con.execute('UPDATE waves SET closed_at=? WHERE area=? AND closed_at IS NULL', (now, area_key))
             size, free, part, _ = self.capacity(a)
+            # 지난 회차에서 코드를 받고 오는 중인 손님(chosen, 15분 확정)이 앉을 자리는 이번 회차의 빈 테이블이 아니다.
+            # 추천 때 쓰는 규칙(_room: 빈 테이블 − 오는 중)과 같게 해 배정 상한을 넘는 배정을 막는다(PRD F5). PRD_CHANGES 17
+            for sid, n in self._enroute(area_key).items():
+                i = a.index.get(sid)
+                if i is not None:
+                    free[i] = max(0, int(free[i]) - n)
             teams = _r(people / self.cfg.group)
             comply = _r(teams * self.cfg.comply)
             p = self.p if self.cfg.reward_mode == 'auto' else replace(self.p, thr=-1.0)
@@ -624,7 +658,7 @@ class Hub:
             if on and self.cfg.alloc_mode == 'effective':
                 # 효과 기준: 보상 1원이 매출 min_return원 이상을 되찾지 못하는 배정은 빼고, 넘는 배정은 더한다
                 plan2, unmet2, improve = E.improve_plan(plan2, unmet2, org, P, free, avail, cost2,
-                                                        self.cfg.group * self.cfg.ticket, self.cfg.min_return, lf,
+                                                        self.cfg.ticket_team, self.cfg.min_return, lf,
                                                         time_budget=max(0.05, self.cfg.opt_time_s
                                                                         - (time.perf_counter() - t_start)))
             if on and improve and plan2.sum() == 0:
@@ -705,7 +739,7 @@ class Hub:
         # 가게 이름은 한 번에(배정 가게마다 따로 묻던 것: S1에서 회차·상황판 갱신마다 약 300번)
         shown = {r['id']: r['display_name'] for r in self.con.execute(
             'SELECT id, display_name FROM stores WHERE area=? AND display_name IS NOT NULL', (w['area'],))}
-        nm = lambda sid: shown.get(sid) or a.names[a.index[sid]]
+        nm = lambda sid: shown.get(sid) or a.name_of(sid)
         return {'id': wid, 'area': w['area'], 'origin': w['origin'], 'started_at': w['started_at'],
                 'people': w['people'], 'teams': w['teams'], 'comply': w['comply'], 'reward_on': bool(w['reward_on']),
                 'loss_none': w['loss_none'], 'loss_with': w['loss_with'], 'unmet': w['unmet'],
@@ -717,7 +751,7 @@ class Hub:
 
     def _name(self, a: Area, sid: str) -> str:
         r = self.con.execute('SELECT display_name FROM stores WHERE id=?', (sid,)).fetchone()
-        return (r and r['display_name']) or a.names[a.index[sid]]
+        return (r and r['display_name']) or a.name_of(sid)
 
     # ---------- 추천·선택 ----------
     def _store_card(self, a: Area, sid: str, origin: str, reward: float, free: int) -> dict:
@@ -739,7 +773,9 @@ class Hub:
     def _room(self, a: Area, part, free, enroute: dict, sid: str, extra: int = 0) -> bool:
         """지금 이 가게로 한 팀 더 보내도 되나: 참여·영업 중이고, 빈 테이블 − 오는 중 손님 > 0.
         회차를 연 뒤 사장님이 만석·마감을 입력했으면 남은 배정이 있어도 보내지 않는다."""
-        i = a.index[sid]
+        i = a.index.get(sid)
+        if i is None:                                  # 가게 목록에서 빠진 가게(데이터 교체 뒤 지난 회차 배정)
+            return False
         return bool(part[i]) and int(free[i]) - enroute.get(sid, 0) + extra > 0
 
     def offers(self, session: str, origin: str) -> dict:
@@ -926,19 +962,14 @@ class Hub:
         far = sum(1 for r in chose for c in json.loads(r['stores'])
                   if c['store_id'] == r['chosen_store'] and c['dist'] > self.cfg.far_m)
         paid = self.con.execute('SELECT COALESCE(SUM(amount),0) FROM ledger WHERE wave_id=?', (w['id'],)).fetchone()[0]
-        # 회차를 연 뒤 콘솔에서 g를 바꿔도 이미 끝난 계산은 그 회차 값으로 본다(회차마다 파라미터를 저장해 둠)
-        try:
-            g = float(json.loads(w['params'] or '{}').get('group', self.cfg.group))
-        except (TypeError, ValueError):
-            g = self.cfg.group
         teams = max(w['teams'], 1)
-        gain = (w['loss_none'] - w['loss_with']) * g * self.cfg.ticket
+        gain = (w['loss_none'] - w['loss_with']) * self.cfg.ticket_team    # 되찾은 팀 × 팀(결제 1건)당 매출
         done = st.get('visited', 0) + st.get('full', 0)
         # 범위: 손님이 자리 없을 때 몇 번 다시 고르나(근거 없는 가정)에 따라 2번(기준·예선과 같음)·3번·5번
         rng = {}
         try:
             for k, v in json.loads(w['extra'] or '{}').get('tries', {}).items():
-                gk = (v['loss_none'] - v['loss_with']) * g * self.cfg.ticket
+                gk = (v['loss_none'] - v['loss_with']) * self.cfg.ticket_team
                 rng[k] = {'loss_rate_none': v['loss_none'] / teams, 'loss_rate_with': v['loss_with'] / teams,
                           'sales_per_won': gk / w['planned_cost'] if w['planned_cost'] else None}
         except (TypeError, ValueError, KeyError, IndexError):
@@ -981,6 +1012,8 @@ class Hub:
             live[a.ids[i]] = {'size': int(size[i]), 'free': int(free[i]), 'part': bool(part[i]),
                               'fresh': bool(fresh[i]), 'virtual': bool(virt[i] and part[i] and not fresh[i])}
         for sid, (pl, rem) in alloc.items():
+            if sid not in a.index:
+                continue
             i = a.index[sid]
             live.setdefault(sid, {'size': int(size[i]), 'free': int(free[i]), 'part': True, 'fresh': bool(fresh[i]),
                                   'virtual': bool(virt[i])})
@@ -989,6 +1022,8 @@ class Hub:
         if w:
             for r in self.con.execute("SELECT chosen_store, status, origin FROM offers WHERE wave_id=? AND "
                                       "status IN ('chosen','visited','full')", (w['id'],)):
+                if r['chosen_store'] not in a.index:
+                    continue
                 i = a.index[r['chosen_store']]
                 moves.append({'store_id': r['chosen_store'], 'status': r['status'], 'origin': r['origin'],
                               'lat': float(a.lat[i]), 'lon': float(a.lon[i])})
